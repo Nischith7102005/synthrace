@@ -48,12 +48,14 @@ vercel
   - **Endless Generative Lo-Fi FM Radio**: In-engine Web Audio jazz Rhodes electric piano chords (Maj7, Min9), warm basslines, and lo-fi drums.
   - Spinning cassette tape reels with real-time 16-band audio spectrum visualizer.
   - Ambient procedural sound generators: vinyl crackle & tape flutter, soothing rain on windshield, cozy inline-6 engine purr.
+- **Hand-Built Low-Poly Vehicles**: A hero coupe plus saloon, tourer and van traffic/player bodies, all modelled in-repo (`src/assets/*.glb`) with separate wheel meshes, brake lights, halo tail lamps and license plates.
+- **Cinematic Night Rendering**: Instanced city/sakura/torii/palm/aurora props, a wet single-pass asphalt shader with a low-resolution reflection pass, volumetric-style sky with moon, stars, aurora and cosmic rings, adaptive resolution and an on-screen quality switch.
 - **Chill, Frustration-Free Cruising**:
   - **No Scoreboard, No Retries, No Game Over**: Built strictly for chilling when you are bored.
   - **Soft Bump & Respawn**: Collisions with guardrails or traffic trigger an ethereal holographic float mode, decelerating gently to 45 km/h before smoothly cruising forward without interrupting the road, scenery, or music!
   - **Autonomous Auto-Cruise Mode** (`Tab` / On-screen toggle): Sit back and let the AI steer and weave gently through traffic.
   - **Multiple Camera Views** (`C`): Third-Person Chase, Cockpit/Hood View, and Slow Cinematic Drone Orbit.
-  - **Pause & Settings Modal** (`Esc` / `P`): Volume sliders for Master, Music, Ambience/Rain, and Engine sound, plus weather and scenery selectors.
+  - **Pause & Settings Modal** (`Esc` / `P`): Volume sliders for Master, Music, Ambience/Rain, and Engine sound, plus weather, scenery and vehicle selectors.
 
 ---
 
@@ -67,6 +69,7 @@ vercel
 | **Drift / Handbrake** | `Space` | Touch & hold |
 | **Auto-Cruise (Hands-Free)** | `Tab` | Top-right `AUTO CRUISE` button |
 | **Switch Camera View** | `C` | Top-right `VIEW` button |
+| **Change Vehicle** | `V` | Settings → `Drive` → Vehicle |
 | **Next / Previous Track** | `N` / Cassette buttons | Tape Deck `⏮` / `⏭` |
 | **Play / Pause Music** | `Space` (when on tape) | Tape Deck `▶` / `⏸` |
 | **Pause & Settings** | `Esc` or `P` | Top-right `PAUSE` button |

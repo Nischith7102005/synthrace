@@ -1,601 +1,327 @@
-// Car.js - Stylized 90s Sports Coupe with Smooth Physics, Pop-up Headlights, Neon Underglow, & Soft Respawn
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
+import { halo } from '../render/assets.js';
+
+const { clamp, damp } = THREE.MathUtils;
+const { Mesh, MeshBasicMaterial, SphereGeometry } = THREE;
+const wheelNames = ['FrontLeft', 'FrontRight', 'RearLeft', 'RearRight'];
+
+// Player cars: the hero coupe plus the three imported traffic models, each with its
+// own handling profile. Switching reuses the loaded GLBs without a hitch.
+export const vehicleNames = ['Coupe', 'Saloon', 'Tourer', 'Van'];
+const profiles = [
+  { model: 'Coupe', name: 'Coupe', acceleration: 11, maxSpeed: 44, cruiseSpeed: 26, grip: 8 },
+  { model: 'Saloon', name: 'Saloon', acceleration: 9.6, maxSpeed: 40, cruiseSpeed: 25, grip: 7.6 },
+  { model: 'Tourer', name: 'Tourer', acceleration: 8.8, maxSpeed: 38, cruiseSpeed: 24, grip: 6.9 },
+  { model: 'Van', name: 'Van', acceleration: 7.2, maxSpeed: 33, cruiseSpeed: 22, grip: 6.2 }
+];
+
+// Also used for traffic if a download fails or the browser cannot decode meshopt.
+export function fallbackVehicle() {
+  const group = new THREE.Group();
+  const paint = new THREE.MeshStandardMaterial({ color: 0xb6c2d2, metalness: 0.48, roughness: 0.25 });
+  paint.name = 'paint';
+  const trim = new THREE.MeshStandardMaterial({ color: 0x101525 });
+  const shell = new THREE.Mesh(new RoundedBoxGeometry(1.98, 0.69, 4.58, 1, 0.14), paint);
+  shell.position.y = 0.53;
+  const glass = new THREE.Mesh(new RoundedBoxGeometry(1.68, 0.65, 2.45, 1, 0.24), trim);
+  glass.position.y = 0.98;
+  group.add(shell, glass);
+  const lights = new THREE.MeshBasicMaterial({ color: 0xff2233 });
+  for (const side of [-1, 1]) {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.51, 0.12, 0.07), lights);
+    lamp.position.set(side * 0.62, 0.69, 2.29);
+    group.add(lamp);
+    for (const axle of [-1, 1]) {
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.24, 16), trim);
+      tire.rotation.z = Math.PI / 2;
+      tire.position.set(0.91 * side, 0.34, axle * 1.4);
+      group.add(tire);
+    }
+  }
+  return group;
+}
+
 export class Car {
-  constructor(scene, roadSystem, soundManager) {
-    this.scene = scene;
+  constructor(scene, roadSystem, soundManager, assets = {}) {
     this.roadSystem = roadSystem;
     this.soundManager = soundManager;
-
     this.group = new THREE.Group();
-    this.scene.add(this.group);
+    scene.add(this.group);
 
-    // Dynamic Physics & State
-    this.speed = 0; // current speed in m/s (1 m/s ~= 3.6 km/h)
-    this.targetSpeed = 0;
-    this.cruiseSpeed = 26; // ~95 km/h default cruise speed
-    this.maxSpeed = 44; // ~160 km/h
-    this.minSpeed = 0;
-    this.acceleration = 12; // m/s^2
-    this.braking = 22; // m/s^2
-    this.drag = 0.985;
-
-    // Lateral Position on road (relative to road center)
-    // Road width is 26, lanes are at -8.25, -2.75, +2.75, +8.25
-    this.lateralOffset = 2.75; // starts in right-center cruising lane
+    this.speed = 18; // m/s
+    this.cruiseSpeed = 26;
+    this.maxSpeed = 44;
+    this.acceleration = 11;
+    this.braking = 21;
+    this.lateralOffset = roadSystem.lanes[2];
     this.lateralVelocity = 0;
     this.steerAngle = 0;
-    this.maxSteerAngle = 0.45;
-    this.steerSensitivity = 3.6;
-
-    // World position along highway curve
     this.distanceTraveled = 0;
     this.z = 0;
-
-    // Body Tilt / Suspension Dynamics
     this.bodyRoll = 0;
     this.bodyPitch = 0;
-    this.suspensionBounce = 0;
-
-    // Drifting
-    this.isDrifting = false;
     this.driftAngle = 0;
-
-    // Auto-Cruise
+    this.isDrifting = false;
+    this.brakeGlow = 0;
     this.autoCruise = false;
-    this.cruiseTargetLane = 2.75;
-
-    // Collision & Soft Respawn State
+    this.cruiseTargetLane = this.lateralOffset;
+    this.laneCooldown = 0;
     this.isGhostMode = false;
     this.ghostTimer = 0;
-    this.ghostDuration = 2.5; // seconds
+    this.ghostDuration = 2.5;
+    this.vehicleIndex = 0;
+    this.profileIndex = 0;
+    this.assets = assets;
     this.onSoftRespawn = null;
+    this.onVehicleChange = null;
+    this.turnSignal = 0;
 
-    // Wheels & Lights references
-    this.wheels = [];
-    this.frontWheelL = null;
-    this.frontWheelR = null;
-    this.taillightMat = null;
-    this.brakeLightMat = null;
-    this.underglowMat = null;
-    this.headlightBeams = [];
-    this.bodyMaterials = [];
-
-    // Particles
-    this.exhaustParticles = [];
-    this.driftParticles = [];
-
-    this.initCarModel();
-    this.initLights();
-    this.initExhaustParticles();
-
-    // Start with gentle initial cruising speed
-    this.speed = 18; // ~65 km/h
+    this.initCarModel(assets);
+    this.syncPose();
   }
 
-  initCarModel() {
-    this.carBodyGroup = new THREE.Group();
-    this.group.add(this.carBodyGroup);
-
-    // Colors: Retro Japanese Sports Coupe (Twilight Dark Purple-Grey with Teal accents)
-    this.paintMat = new THREE.MeshPhysicalMaterial({
-      color: 0x183039,
-      roughness: 0.22,
-      metalness: 0.62,
-      clearcoat: 0.9,
-      clearcoatRoughness: 0.16
-    });
-    this.bodyMaterials.push(this.paintMat);
-
-    this.accentMat = new THREE.MeshStandardMaterial({
-      color: 0x6caaa6,
-      emissive: 0x3e8e89,
-      emissiveIntensity: 0.24,
-      roughness: 0.28,
-      metalness: 0.5
-    });
-    this.bodyMaterials.push(this.accentMat);
-
-    this.glassMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.1,
-      metalness: 0.9,
-      transparent: true,
-      opacity: 0.85
-    });
-    this.bodyMaterials.push(this.glassMat);
-
-    this.blackTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x111318,
-      roughness: 0.7
-    });
-
-    // 1. Lower Chassis
-    const chassisGeo = new RoundedBoxGeometry(2.1, 0.45, 4.4, 3, 0.075);
-    chassisGeo.translate(0, 0.45, 0);
-    const chassis = new THREE.Mesh(chassisGeo, this.paintMat);
-    this.carBodyGroup.add(chassis);
-
-    // 2. Cabin / Greenhouse
-    const cabinGeo = new RoundedBoxGeometry(1.7, 0.55, 2.3, 3, 0.11);
-    cabinGeo.translate(0, 0.95, -0.2);
-    const cabin = new THREE.Mesh(cabinGeo, this.glassMat);
-    this.carBodyGroup.add(cabin);
-
-    // Roof panel
-    const roofGeo = new RoundedBoxGeometry(1.68, 0.08, 1.8, 3, 0.035);
-    roofGeo.translate(0, 1.25, -0.2);
-    const roof = new THREE.Mesh(roofGeo, this.paintMat);
-    this.carBodyGroup.add(roof);
-
-    // Front Hood Slope
-    const hoodGeo = new RoundedBoxGeometry(1.95, 0.22, 1.3, 3, 0.07);
-    hoodGeo.translate(0, 0.65, -1.5);
-    const hood = new THREE.Mesh(hoodGeo, this.paintMat);
-    hood.rotation.x = 0.08;
-    this.carBodyGroup.add(hood);
-
-    // Rear Hatch Slope
-    const trunkGeo = new RoundedBoxGeometry(1.95, 0.22, 1.1, 3, 0.07);
-    trunkGeo.translate(0, 0.68, 1.55);
-    const trunk = new THREE.Mesh(trunkGeo, this.paintMat);
-    trunk.rotation.x = -0.05;
-    this.carBodyGroup.add(trunk);
-
-    // Rear Aerodynamic Spoiler
-    const wingGeo = new RoundedBoxGeometry(1.9, 0.08, 0.35, 3, 0.025);
-    wingGeo.translate(0, 0.98, 2.05);
-    const wing = new THREE.Mesh(wingGeo, this.paintMat);
-    this.carBodyGroup.add(wing);
-
-    const postGeo = new THREE.BoxGeometry(0.08, 0.25, 0.12);
-    const postL = new THREE.Mesh(postGeo, this.paintMat);
-    postL.position.set(-0.7, 0.85, 2.05);
-    this.carBodyGroup.add(postL);
-
-    const postR = new THREE.Mesh(postGeo, this.paintMat);
-    postR.position.set(0.7, 0.85, 2.05);
-    this.carBodyGroup.add(postR);
-
-    // Pop-up Headlight Pods (80s/90s iconic flip-ups)
-    const popGeo = new THREE.BoxGeometry(0.42, 0.18, 0.32);
-    popGeo.translate(0, 0.82, -1.9);
-
-    const popL = new THREE.Mesh(popGeo, this.paintMat);
-    popL.position.x = -0.65;
-    this.carBodyGroup.add(popL);
-
-    const popR = new THREE.Mesh(popGeo, this.paintMat);
-    popR.position.x = 0.65;
-    this.carBodyGroup.add(popR);
-
-    // Glowing Pop-up Headlamp Faces
-    const lampFaceGeo = new THREE.PlaneGeometry(0.36, 0.14);
-    lampFaceGeo.rotateY(Math.PI);
-    const lampMat = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
-
-    const lampL = new THREE.Mesh(lampFaceGeo, lampMat);
-    lampL.position.set(-0.65, 0.82, -2.07);
-    this.carBodyGroup.add(lampL);
-
-    const lampR = new THREE.Mesh(lampFaceGeo, lampMat);
-    lampR.position.set(0.65, 0.82, -2.07);
-    this.carBodyGroup.add(lampR);
-
-    // Rear Light Bar (Signature continuous 90s red neon strip)
-    const rearBarGeo = new THREE.BoxGeometry(1.85, 0.16, 0.1);
-    this.taillightMat = new THREE.MeshStandardMaterial({
-      color: 0xef4444,
-      emissive: 0xdc2626,
-      emissiveIntensity: 0.95,
-      roughness: 0.3
-    });
-    const rearBar = new THREE.Mesh(rearBarGeo, this.taillightMat);
-    rearBar.position.set(0, 0.58, 2.22);
-    this.carBodyGroup.add(rearBar);
-
-    // Front & Rear Bumpers
-    const bumperFGeo = new RoundedBoxGeometry(2.05, 0.28, 0.25, 3, 0.055);
-    const bumperF = new THREE.Mesh(bumperFGeo, this.blackTrimMat);
-    bumperF.position.set(0, 0.3, -2.18);
-    this.carBodyGroup.add(bumperF);
-
-    const bumperRGeo = new RoundedBoxGeometry(2.05, 0.28, 0.25, 3, 0.055);
-    const bumperR = new THREE.Mesh(bumperRGeo, this.blackTrimMat);
-    bumperR.position.set(0, 0.3, 2.18);
-    this.carBodyGroup.add(bumperR);
-
-    // Dual Chrome Exhaust Pipes
-    const exhaustGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.35, 8);
-    exhaustGeo.rotateX(Math.PI / 2);
-    const exhaustMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.9, roughness: 0.2 });
-
-    const exhaustL = new THREE.Mesh(exhaustGeo, exhaustMat);
-    exhaustL.position.set(-0.6, 0.22, 2.26);
-    this.carBodyGroup.add(exhaustL);
-
-    const exhaustR = new THREE.Mesh(exhaustGeo, exhaustMat);
-    exhaustR.position.set(-0.4, 0.22, 2.26);
-    this.carBodyGroup.add(exhaustR);
-
-    // 4 Stylized Wheels with Alloy Rims
-    this.initWheels();
-  }
-
-  initWheels() {
-    const tireMat = new THREE.MeshStandardMaterial({ color: 0x090a0f, roughness: 0.8 });
-    const rimMat = new THREE.MeshStandardMaterial({
-      color: 0xd4d4d8,
-      metalness: 0.85,
-      roughness: 0.2
-    });
-
-    const wheelRadius = 0.38;
-    const wheelWidth = 0.28;
-
-    const createWheel = () => {
-      const wGroup = new THREE.Group();
-
-      const tireGeo = new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 14);
-      tireGeo.rotateZ(Math.PI / 2);
-      const tire = new THREE.Mesh(tireGeo, tireMat);
-      wGroup.add(tire);
-
-      const rimGeo = new THREE.CylinderGeometry(wheelRadius * 0.65, wheelRadius * 0.65, wheelWidth + 0.02, 10);
-      rimGeo.rotateZ(Math.PI / 2);
-      const rim = new THREE.Mesh(rimGeo, rimMat);
-      wGroup.add(rim);
-
-      return wGroup;
-    };
-
-    const wheelOffsets = [
-      { x: -0.98, y: wheelRadius, z: -1.35, isFront: true, isLeft: true },
-      { x: 0.98, y: wheelRadius, z: -1.35, isFront: true, isLeft: false },
-      { x: -0.98, y: wheelRadius, z: 1.45, isFront: false, isLeft: true },
-      { x: 0.98, y: wheelRadius, z: 1.45, isFront: false, isLeft: false }
-    ];
-
-    wheelOffsets.forEach(cfg => {
-      const wheel = createWheel();
-      wheel.position.set(cfg.x, cfg.y, cfg.z);
-      this.carBodyGroup.add(wheel);
-
-      if (cfg.isFront) {
-        if (cfg.isLeft) this.frontWheelL = wheel;
-        else this.frontWheelR = wheel;
-      }
-      this.wheels.push(wheel);
-    });
-  }
-
-  initLights() {
-    // 1. Headlight Light Beams (Volumetric glowing cones shining on road ahead)
-    const coneGeo = new THREE.ConeGeometry(3.5, 35, 12, 1, true);
-    coneGeo.rotateX(-Math.PI / 2);
-    coneGeo.translate(0, 0, -17.5);
-
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xdce9dd,
-      transparent: true,
-      opacity: 0.09,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-
-    const beamL = new THREE.Mesh(coneGeo, beamMat);
-    beamL.position.set(-0.65, 0.8, -2.0);
-    this.carBodyGroup.add(beamL);
-    this.headlightBeams.push(beamL);
-
-    const beamR = new THREE.Mesh(coneGeo, beamMat);
-    beamR.position.set(0.65, 0.8, -2.0);
-    this.carBodyGroup.add(beamR);
-    this.headlightBeams.push(beamR);
-
-    // Local headlamps give lane paint and wet asphalt a believable soft falloff.
-    [-0.65, 0.65].forEach(x => {
-      const headlamp = new THREE.PointLight(0xd7e8e1, 64, 48, 2);
-      headlamp.position.set(x, 0.78, -2.05);
-      this.carBodyGroup.add(headlamp);
-    });
-
-    // 2. Soft Neon Underglow beneath the chassis
-    const underglowCanvas = document.createElement('canvas');
-    underglowCanvas.width = 128;
-    underglowCanvas.height = 128;
-    const uctx = underglowCanvas.getContext('2d');
-    const ugrad = uctx.createRadialGradient(64, 64, 15, 64, 64, 60);
-    ugrad.addColorStop(0, 'rgba(141, 227, 208, 0.48)');
-    ugrad.addColorStop(0.5, 'rgba(101, 171, 177, 0.3)');
-    ugrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    uctx.fillStyle = ugrad;
-    uctx.fillRect(0, 0, 128, 128);
-
-    const underglowTex = new THREE.CanvasTexture(underglowCanvas);
-    underglowTex.colorSpace = THREE.SRGBColorSpace;
-    const underglowGeo = new THREE.PlaneGeometry(3.6, 6.2);
-    underglowGeo.rotateX(-Math.PI / 2);
-
-    this.underglowMat = new THREE.MeshBasicMaterial({
-      map: underglowTex,
-      transparent: true,
-      opacity: 0.42,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
-
-    const underglowMesh = new THREE.Mesh(underglowGeo, this.underglowMat);
-    underglowMesh.position.set(0, 0.08, 0);
-    this.carBodyGroup.add(underglowMesh);
-  }
-
-  initExhaustParticles() {
-    this.particlePoolSize = 25;
-    const pGeo = new THREE.BufferGeometry();
-    const pos = new Float32Array(this.particlePoolSize * 3);
-
-    for (let i = 0; i < this.particlePoolSize; i++) {
-      pos[i * 3] = 0;
-      pos[i * 3 + 1] = -100; // hidden initially
-      pos[i * 3 + 2] = 0;
-      this.exhaustParticles.push({
-        active: false,
-        life: 0,
-        maxLife: 0.6,
-        vx: 0,
-        vy: 0,
-        vz: 0
-      });
+  // Traffic-style hulls are merged lattices whose node transforms are baked into
+  // the GLB's scale/offset. A plain clone() skips that bake, so reapply it here.
+  buildPlayerVehicle(source, model) {
+    if (!source) return fallbackVehicle();
+    const template = source.getObjectByName(model);
+    if (!template) return fallbackVehicle();
+    if (model === 'Coupe') return template.clone();
+    const body = new THREE.Group();
+    body.name = model;
+    for (const mesh of template.children) {
+      const mesh2 = mesh.clone();
+      mesh2.geometry = mesh.geometry.clone();
+      mesh2.geometry.userData.playerGeometry = true;
+      mesh2.position.copy(mesh.position);
+      mesh2.quaternion.copy(mesh.quaternion);
+      mesh2.scale.copy(mesh.scale);
+      body.add(mesh2);
     }
-
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    this.exhaustParticleMat = new THREE.PointsMaterial({
-      color: 0x9bcfc5,
-      size: 0.42,
-      transparent: true,
-      opacity: 0.36,
-      blending: THREE.AdditiveBlending
-    });
-
-    this.exhaustPoints = new THREE.Points(pGeo, this.exhaustParticleMat);
-    this.scene.add(this.exhaustPoints);
+    return body;
   }
 
-  // Soft Respawn Trigger (called when car bumps an obstacle or traffic car)
-  triggerSoftRespawn(obstacleLane = 0) {
-    if (this.isGhostMode) return; // already in ghost recovery
+  initCarModel(assets, model = 'Coupe') {
+    const source = model === 'Coupe' ? assets.coupe : assets.fleet;
+    const body = this.buildPlayerVehicle(source, model);
+    this.carBodyGroup = body;
+    this.group.add(body);
+    // Keep the rolling wheels on the deck, independent of chassis suspension.
+    this.wheels = [];
+    for (const name of wheelNames) {
+      const wheel = body.getObjectByName(name);
+      if (!wheel) continue;
+      this.group.add(wheel);
+      this.wheels.push(wheel);
+    }
+    body.traverse(node => {
+      if (!node.material) return;
+      if (['paint', 'metal'].includes(node.material.name)) {
+        node.material = node.material.clone();
+        if (node.material.name === 'paint') this.paintMat = node.material;
+      }
+      if (node.material.name === 'brake') this.taillightMat = node.material = node.material.clone();
+    });
+    // The shared wheel group in the coupe model is split into four steering
+    // modules; the saloon, tourer and van bake their wheels into the shell.
+    this.indicators = [];
+    this.tailGlows = [];
+    // Fleet lamps are modelled as bright unlit meshes already; extra halos only
+    // suit the coupe's four round clusters.
+    if (model === 'Coupe') {
+      for (const side of [-1, 1]) {
+        const red = halo(0xff0926, 1.53);
+        red.position.set(0.645 * side, 0.764, 2.416);
+        this.tailGlows.push(red);
+        const head = halo(0xbadcff, 2.12, 0.75);
+        head.position.set(0.652 * side, 0.59, -2.43);
+        const amber = new Mesh(new SphereGeometry(0.045, 8, 6),
+          new MeshBasicMaterial({ color: 0xff7414, toneMapped: false }));
+        amber.position.set(0.79 * side, 0.41, 2.3);
+        this.indicators.push(amber);
+        body.add(red, head, amber);
+      }
+    }
+    if (model === 'Coupe' && assets.plate) {
+      const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.382, 0.19),
+        new THREE.MeshBasicMaterial({ color: 0xddd7e6, map: assets.plate, toneMapped: false }));
+      plate.position.set(0, 0.364, 2.427);
+      body.add(plate);
+    }
+  }
 
+  setVehicle(index) {
+    index = ((index % profiles.length) + profiles.length) % profiles.length;
+    const profile = profiles[index];
+    this.vehicleIndex = index;
+    this.group.remove(this.carBodyGroup, ...this.wheels);
+    for (const halo of this.tailGlows) halo.parent?.remove(halo);
+    for (const lamp of this.indicators) lamp.parent?.remove(lamp);
+    this.tailGlows = [];
+    this.profileIndex = index;
+    Object.assign(this, {
+      acceleration: profile.acceleration, maxSpeed: profile.maxSpeed,
+      cruiseSpeed: profile.cruiseSpeed
+    });
+    this.speed = Math.min(this.speed, this.maxSpeed);
+    this.initCarModel(this.assets, profile.model);
+    this.assets.coupe?.updateMatrixWorld(true);
+    this.syncPose();
+    this.onVehicleChange?.(index);
+  }
+
+  nearestLane() {
+    const lanes = this.roadSystem.lanes;
+    let nearest = lanes[0];
+    for (const lane of lanes) {
+      if (Math.abs(lane - this.lateralOffset) < Math.abs(nearest - this.lateralOffset)) nearest = lane;
+    }
+    return nearest;
+  }
+
+  setCruise(enabled) {
+    this.autoCruise = enabled;
+    this.cruiseTargetLane = this.nearestLane();
+    this.laneCooldown = 0;
+  }
+
+  triggerSoftRespawn(obstacleLane) {
+    if (this.isGhostMode) return;
     this.isGhostMode = true;
     this.ghostTimer = this.ghostDuration;
-
-    // Slow down smoothly to 13 m/s (~47 km/h) instead of resetting to 0
-    this.speed = Math.max(10, this.speed * 0.55);
-
-    // Softly slide away into neighboring open lane
-    if (this.lateralOffset > 0) {
-      this.lateralOffset = Math.max(1.5, this.lateralOffset - 3.5);
-    } else {
-      this.lateralOffset = Math.min(-1.5, this.lateralOffset + 3.5);
+    this.recoverySpeed = Math.min(this.speed, Math.max(12, this.speed * 0.54));
+    let lane = this.nearestLane();
+    // Ease away from a collision. Never move the player or camera discontinuously.
+    if (obstacleLane !== undefined && Math.abs(lane - obstacleLane) < 2) {
+      lane -= Math.sign(lane) * this.roadSystem.laneWidth;
     }
-
-    // Play ethereal chime
-    if (this.soundManager) {
-      this.soundManager.playRespawnChime();
-    }
-
-    if (this.onSoftRespawn) {
-      this.onSoftRespawn();
-    }
+    this.cruiseTargetLane = lane;
+    this.soundManager?.playRespawnChime();
+    this.onSoftRespawn?.();
   }
 
-  update(delta, input, trafficList = []) {
-    // 1. Ghost mode recovery timer
-    if (this.isGhostMode) {
-      this.ghostTimer -= delta;
-
-      // Ethereal glowing hologram flicker effect
-      const flicker = 0.35 + Math.sin(performance.now() * 0.02) * 0.25;
-      this.bodyMaterials.forEach(mat => {
-        mat.transparent = true;
-        mat.opacity = flicker;
-      });
-
-      if (this.ghostTimer <= 0) {
-        this.isGhostMode = false;
-        this.bodyMaterials.forEach(mat => {
-          mat.transparent = (mat === this.glassMat);
-          mat.opacity = (mat === this.glassMat ? 0.85 : 1.0);
-        });
+  cruiseTarget(traffic) {
+    let gap = Infinity;
+    let lead;
+    for (const other of traffic) {
+      const dz = this.z - other.z;
+      if (dz <= 0 || dz >= gap || dz > 52) continue;
+      if (Math.abs(other.lateralOffset - this.lateralOffset) < 2.4 ||
+          Math.abs(other.targetOffset - this.cruiseTargetLane) < 2) {
+        gap = dz;
+        lead = other;
       }
     }
-
-    // 2. Auto-Cruise Autonomous Driving Logic
-    if (this.autoCruise) {
-      // Aim for comfortable cruising speed (~95 km/h = 26 m/s)
-      const targetCruiseSpeed = 26.0;
-
-      // Sense traffic ahead
-      let leaderCar = null;
-      let minDistance = 999;
-      trafficList.forEach(t => {
-        const dz = t.z - this.z;
-        if (dz < 0 && dz > -60 && Math.abs(t.lateralOffset - this.lateralOffset) < 3.0) {
-          if (Math.abs(dz) < minDistance) {
-            minDistance = Math.abs(dz);
-            leaderCar = t;
+    if (!lead) return this.cruiseSpeed;
+    // Pass one lane at a time, testing the destination and approaching traffic.
+    if (gap < 40 && lead.speed < this.cruiseSpeed && this.laneCooldown <= 0 &&
+        Math.abs(this.lateralOffset - this.cruiseTargetLane) < 0.35) {
+      for (const lane of this.roadSystem.lanes) {
+        if (Math.abs(lane - this.cruiseTargetLane) !== this.roadSystem.laneWidth) continue;
+        let clear = true;
+        for (const other of traffic) {
+          if (Math.abs(other.lateralOffset - lane) > 2.5 && other.targetOffset !== lane) continue;
+          const dz = this.z - other.z;
+          const closing = this.speed - other.speed;
+          if (dz < 36 + Math.max(0, closing * 2) && dz > -17 + Math.min(0, closing * 2)) {
+            clear = false;
+            break;
           }
         }
-      });
-
-      if (leaderCar) {
-        if (minDistance < 25) {
-          // Slow down or gently change lane to pass
-          this.speed = Math.max(leaderCar.speed - 2, this.speed - this.braking * delta * 0.7);
-          if (this.lateralOffset > 0) {
-            this.cruiseTargetLane = -2.75; // change to other lane
-          } else {
-            this.cruiseTargetLane = 2.75;
-          }
-        }
-      } else {
-        // Smoothly accelerate to cruise speed
-        if (this.speed < targetCruiseSpeed) {
-          this.speed = Math.min(targetCruiseSpeed, this.speed + this.acceleration * delta * 0.6);
-        } else if (this.speed > targetCruiseSpeed) {
-          this.speed = Math.max(targetCruiseSpeed, this.speed - this.braking * delta * 0.4);
+        if (clear) {
+          this.cruiseTargetLane = lane;
+          this.laneCooldown = 3;
+          break;
         }
       }
-
-      // Smoothly steer towards target lane
-      const laneDiff = this.cruiseTargetLane - this.lateralOffset;
-      this.lateralOffset += laneDiff * delta * 1.8;
-      this.steerAngle = -laneDiff * 0.08;
-    } else {
-      // Manual Player Input
-      // Throttle & Brake
-      if (input.forward) {
-        this.speed = Math.min(this.maxSpeed, this.speed + this.acceleration * delta);
-      } else if (input.backward) {
-        this.speed = Math.max(this.minSpeed, this.speed - this.braking * delta);
-        // Taillights flare red when braking
-        if (this.taillightMat) this.taillightMat.emissiveIntensity = 2.4;
-      } else {
-        // Natural gentle coasting
-        if (this.speed > 0) {
-          this.speed = Math.max(0, this.speed - 2.8 * delta);
-        }
-        if (this.taillightMat) this.taillightMat.emissiveIntensity = 0.95;
-      }
-
-      // Steering
-      const steerInput = (input.left ? -1 : 0) + (input.right ? 1 : 0);
-      const targetSteer = steerInput * this.maxSteerAngle;
-      this.steerAngle += (targetSteer - this.steerAngle) * delta * 8.0;
-
-      // Lateral velocity scales with forward speed
-      const speedFactor = Math.min(1.0, this.speed / 15);
-      this.lateralVelocity = this.steerAngle * this.steerSensitivity * 5.5 * speedFactor;
-      this.lateralOffset += this.lateralVelocity * delta;
-
-      // Keep within highway bounds with soft bumper cushions
-      const maxRoadOffset = (this.roadSystem.roadWidth * 0.5) - 2.0;
-      if (Math.abs(this.lateralOffset) > maxRoadOffset) {
-        this.lateralOffset = Math.sign(this.lateralOffset) * maxRoadOffset;
-        this.lateralVelocity = 0;
-        this.triggerSoftRespawn();
-      }
     }
-
-    // 3. Forward Movement along infinite highway
-    this.distanceTraveled += this.speed * delta;
-    this.z -= this.speed * delta; // moving negative Z forward
-
-    // 4. Sample highway road curve at current Z
-    const roadX = this.roadSystem.getRoadCenterX(this.z);
-    const roadY = this.roadSystem.getRoadCenterY(this.z);
-    const roadAngle = this.roadSystem.getRoadAngle(this.z);
-
-    // Calculate actual car position perpendicular to road tangent
-    const carX = roadX + Math.cos(roadAngle) * this.lateralOffset;
-    const carY = roadY;
-    const carZ = this.z + Math.sin(roadAngle) * this.lateralOffset;
-
-    this.group.position.set(carX, carY, carZ);
-
-    // 5. Dynamic Body Physics (Roll, Pitch, Suspension)
-    // Roll tilts car chassis into curves and steering
-    const targetRoll = this.steerAngle * 0.22 + (this.lateralVelocity * 0.04);
-    this.bodyRoll += (targetRoll - this.bodyRoll) * delta * 7.0;
-
-    // Pitch tilts nose down under hard braking, up under acceleration
-    let targetPitch = 0;
-    if (input.backward) targetPitch = 0.05;
-    else if (input.forward) targetPitch = -0.04;
-    this.bodyPitch += (targetPitch - this.bodyPitch) * delta * 6.0;
-
-    // Subtle gentle highway suspension micro-bounce
-    this.suspensionBounce = Math.sin(performance.now() * 0.008 * (this.speed / 10 + 0.5)) * 0.015;
-
-    // Apply orientation
-    this.group.rotation.y = roadAngle - this.steerAngle * 0.4;
-    this.carBodyGroup.rotation.z = -this.bodyRoll;
-    this.carBodyGroup.rotation.x = this.bodyPitch;
-    this.carBodyGroup.position.y = this.suspensionBounce;
-
-    // Front wheels turn with steering
-    if (this.frontWheelL && this.frontWheelR) {
-      this.frontWheelL.rotation.y = -this.steerAngle * 1.2;
-      this.frontWheelR.rotation.y = -this.steerAngle * 1.2;
-    }
-
-    // Spin all 4 wheels based on speed
-    const wheelSpin = (this.speed / 0.38) * delta;
-    this.wheels.forEach(w => {
-      w.rotation.x += wheelSpin;
-    });
-
-    // 6. Sound Engine Sync
-    if (this.soundManager) {
-      this.soundManager.updateEngineSound(this.getSpeedKmH());
-    }
-
-    // 7. Exhaust particles
-    this.updateExhaustParticles(delta, carX, carY, carZ, roadAngle);
+    return clamp(lead.speed + (gap - 18) * 0.8, 0, this.cruiseSpeed);
   }
 
-  updateExhaustParticles(delta, x, y, z, angle) {
-    if (!this.exhaustPoints) return;
-    const pos = this.exhaustPoints.geometry.attributes.position.array;
+  // Called in bounded substeps. Pose, audio and GPU work happen just once per frame.
+  advance(dt, input, traffic = []) {
+    this.laneCooldown -= dt;
+    this.ghostTimer = Math.max(0, this.ghostTimer - dt);
+    this.isGhostMode = this.ghostTimer > 0;
+    const recovering = this.ghostTimer > this.ghostDuration - 0.95;
+    const guided = this.autoCruise || recovering;
+    const steer = Number(input.right) - Number(input.left);
+    this.isDrifting = !guided && input.drift && this.speed > 7;
+    const before = this.speed;
+    if (guided) {
+      const target = recovering ? this.recoverySpeed : this.cruiseTarget(traffic);
+      const limit = recovering ? 29 : 12;
+      this.speed += clamp(target - this.speed, -limit * dt, this.acceleration * 0.63 * dt);
+    } else if (input.backward) {
+      this.speed = Math.max(0, this.speed - this.braking * dt);
+    } else if (this.isDrifting) {
+      this.speed -= (input.forward ? 3 : 9) * dt;
+    } else if (input.forward) {
+      this.speed = Math.min(this.maxSpeed, this.speed + this.acceleration * dt);
+    } else if (this.speed > 18) {
+      // Let go to coast, without coming to a halt during a hands-off night drive.
+      this.speed = Math.max(18, this.speed - 2.8 * dt);
+    }
+    const deceleration = dt > 0 ? (before - this.speed) / dt : 0;
+    const braking = deceleration > 3.5 || (!guided && input.backward);
+    this.brakeGlow = damp(this.brakeGlow, braking ? 1 : 0, 16, dt);
 
-    // Emit new particle every few frames if moving
-    if (this.speed > 2 && Math.random() < 0.4) {
-      // Find inactive particle
-      const p = this.exhaustParticles.find(pt => !pt.active);
-      if (p) {
-        p.active = true;
-        p.life = 0;
-        p.maxLife = 0.4 + Math.random() * 0.3;
-
-        // Position at exhaust pipe
-        p.x = x - Math.sin(angle) * 2.2 + (Math.random() - 0.5) * 0.2;
-        p.y = y + 0.25;
-        p.z = z + Math.cos(angle) * 2.2;
-        p.vx = (Math.random() - 0.5) * 0.5;
-        p.vy = 0.4 + Math.random() * 0.4;
-        p.vz = 2.0 + Math.random() * 1.5;
-      }
+    const turnSpeed = Math.min(7.2, this.speed * 0.35);
+    const lateralTarget = guided
+      ? clamp((this.cruiseTargetLane - this.lateralOffset) * 2.7, -5.3, 5.3)
+      : steer * turnSpeed;
+    const grip = profiles[this.vehicleIndex].grip;
+    const response = this.isDrifting ? 3.6 : (lateralTarget === 0 ? grip + 5 : grip);
+    this.lateralVelocity = damp(this.lateralVelocity, lateralTarget, response, dt);
+    this.lateralOffset += this.lateralVelocity * dt;
+    const limit = this.roadSystem.roadWidth / 2 - 1.17;
+    if (Math.abs(this.lateralOffset) > limit) {
+      this.lateralOffset = damp(this.lateralOffset, Math.sign(this.lateralOffset) * limit, 16, dt);
+      this.lateralVelocity = 0;
+      this.triggerSoftRespawn();
     }
 
-    // Update active particles
-    this.exhaustParticles.forEach((p, idx) => {
-      if (p.active) {
-        p.life += delta;
-        p.x += p.vx * delta;
-        p.y += p.vy * delta;
-        p.z += p.vz * delta;
-
-        pos[idx * 3] = p.x;
-        pos[idx * 3 + 1] = p.y;
-        pos[idx * 3 + 2] = p.z;
-
-        if (p.life >= p.maxLife) {
-          p.active = false;
-          pos[idx * 3 + 1] = -100; // hide
-        }
-      }
-    });
-
-    this.exhaustPoints.geometry.attributes.position.needsUpdate = true;
+    this.distanceTraveled += (before + this.speed) * 0.5 * dt;
+    this.z = -this.distanceTraveled;
+    this.steerAngle = Math.atan2(this.lateralVelocity, Math.max(13, this.speed)) * 0.78;
+    this.driftAngle = damp(this.driftAngle, this.isDrifting ? steer * 0.32 : 0, 5.6, dt);
+    this.bodyRoll = damp(this.bodyRoll, (lateralTarget - this.lateralVelocity) * 0.007 + this.steerAngle * 0.065, 7, dt);
+    this.turnSignal = damp(this.turnSignal, Math.abs(this.lateralVelocity) > 0.9 ? Math.sign(this.lateralVelocity) : 0, 7, dt);
+    this.bodyPitch = damp(this.bodyPitch, clamp(-deceleration * 0.001, -0.021, 0.015), 7, dt);
   }
 
-  getSpeedKmH() {
-    return Math.round(this.speed * 3.6);
+  syncPose() {
+    this.roadSystem.place(this.group, this.z, this.lateralOffset, true);
+    this.roadAngle = this.group.rotation.y;
+    this.group.rotation.y -= this.steerAngle + this.driftAngle;
+    const body = this.carBodyGroup;
+    body.rotation.z = this.bodyRoll;
+    body.rotation.x = this.bodyPitch;
+    body.position.y = Math.sin(this.distanceTraveled * 0.77) * 0.003;
+    for (const wheel of this.wheels) {
+      const left = wheel.position.x < 0;
+      const steer = wheel.position.z < 0 ? this.driftAngle - 0.66 * this.steerAngle : 0;
+      const spin = (this.distanceTraveled / 0.341) % (2 * Math.PI);
+      wheel.rotation.set(left ? spin : -spin, (left ? Math.PI : 0) + steer, 0, 'YXZ');
+    }
+    for (const flare of this.tailGlows) flare.material.opacity = 0.72 + 0.64 * this.brakeGlow;
+    // Amber indicators blink only while changing lanes under cruise or steering.
+    const blink = Math.abs(this.turnSignal) > 0.35 && Math.floor(this.distanceTraveled / 0.9) % 2 === 0;
+    for (const lamp of this.indicators) lamp.material.color.setRGB(blink ? 1.5 : 0.16, blink ? 0.5 : 0.08, 0.02);
+    this.taillightMat?.color.setScalar(1 + this.brakeGlow * 2.2);
+    // Pulse the clearcoat instead of toggling transparent shader variants on impact.
+    const pulse = this.isGhostMode ? this.ghostTimer * (0.22 + 0.15 * Math.sin(this.ghostTimer * 12)) : 0;
+    this.paintMat?.emissive.setRGB(pulse * 0.19, pulse * 0.42, pulse);
+    this.soundManager?.updateEngineSound(this.getSpeedKmH());
   }
 
-  getSpeedMph() {
-    return Math.round(this.speed * 2.237);
+  update(dt, input, traffic) {
+    this.advance(dt, input, traffic);
+    this.syncPose();
   }
+
+  getSpeedKmH() { return Math.round(this.speed * 3.6); }
+  getSpeedMph() { return Math.round(this.speed * 2.237); }
 }
