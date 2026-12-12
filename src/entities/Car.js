@@ -6,6 +6,29 @@ import { halo } from '../render/assets.js';
 const { clamp, damp } = THREE.MathUtils;
 const { Mesh, MeshBasicMaterial, SphereGeometry } = THREE;
 const wheelNames = ['FrontLeft', 'FrontRight', 'RearLeft', 'RearRight'];
+// Traffic-style hulls are merged lattices whose node transforms are baked into
+// the GLB's scale/offset. A plain clone() skips that bake, so reapply it here.
+// Shared with the racing mode, which builds the same bodies with a paint tint.
+export function buildVehicleModel(assets, model) {
+  const source = model === 'Coupe' ? assets.coupe : assets.fleet;
+  if (!source) return fallbackVehicle();
+  const template = source.getObjectByName(model);
+  if (!template) return fallbackVehicle();
+  if (model === 'Coupe') return template.clone();
+  const body = new THREE.Group();
+  body.name = model;
+  for (const mesh of template.children) {
+    const mesh2 = mesh.clone();
+    mesh2.geometry = mesh.geometry.clone();
+    mesh2.geometry.userData.playerGeometry = true;
+    mesh2.position.copy(mesh.position);
+    mesh2.quaternion.copy(mesh.quaternion);
+    mesh2.scale.copy(mesh.scale);
+    body.add(mesh2);
+  }
+  return body;
+}
+
 
 // Player cars: the hero coupe plus the three imported traffic models, each with its
 // own handling profile. Switching reuses the loaded GLBs without a hitch.
@@ -82,30 +105,12 @@ export class Car {
     this.syncPose();
   }
 
-  // Traffic-style hulls are merged lattices whose node transforms are baked into
-  // the GLB's scale/offset. A plain clone() skips that bake, so reapply it here.
-  buildPlayerVehicle(source, model) {
-    if (!source) return fallbackVehicle();
-    const template = source.getObjectByName(model);
-    if (!template) return fallbackVehicle();
-    if (model === 'Coupe') return template.clone();
-    const body = new THREE.Group();
-    body.name = model;
-    for (const mesh of template.children) {
-      const mesh2 = mesh.clone();
-      mesh2.geometry = mesh.geometry.clone();
-      mesh2.geometry.userData.playerGeometry = true;
-      mesh2.position.copy(mesh.position);
-      mesh2.quaternion.copy(mesh.quaternion);
-      mesh2.scale.copy(mesh.scale);
-      body.add(mesh2);
-    }
-    return body;
+  buildPlayerVehicle(assets, model) {
+    return buildVehicleModel(assets, model);
   }
 
   initCarModel(assets, model = 'Coupe') {
-    const source = model === 'Coupe' ? assets.coupe : assets.fleet;
-    const body = this.buildPlayerVehicle(source, model);
+    const body = this.buildPlayerVehicle(assets, model);
     this.carBodyGroup = body;
     this.group.add(body);
     // Keep the rolling wheels on the deck, independent of chassis suspension.

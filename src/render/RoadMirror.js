@@ -17,9 +17,16 @@ export class RoadMirror {
   }
 
   render(renderer, scene, camera, car) {
+    // A car object is optional: during a rebuild there is a frame where the
+    // race car does not exist yet, and the mirror must simply skip.
+    const anchor = car?.group ?? car;
+    if (!anchor?.isObject3D) {
+      renderer.setRenderTarget(null);
+      return;
+    }
     const mirror = this.camera;
-    const origin = car.group.position;
-    const n = this.normal.set(0, 1, 0).applyQuaternion(car.group.quaternion);
+    const origin = anchor.position;
+    const n = this.normal.set(0, 1, 0).applyQuaternion(anchor.quaternion);
     mirror.position.copy(camera.position).sub(origin).reflect(n).add(origin);
     mirror.up.set(0, 1, 0).applyQuaternion(camera.quaternion).reflect(n).negate();
     this.direction.set(0, 0, -1).applyQuaternion(camera.quaternion).reflect(n);

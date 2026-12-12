@@ -28,6 +28,47 @@ vercel
 
 ---
 
+## 🏁 Online Multiplayer Racing
+
+Race against friends on the night expressway. No accounts — one player creates a
+room, shares the six-character code, everyone else joins with it.
+
+1. **Race online** on the start screen.
+2. *Create room* → you become the host and get a code like `KX9PY8` (copy button).
+3. Friends pick *Join room* and type that code.
+4. Everyone picks a car in the garage; the host sets the lap count and hits
+   **Start race**. A 5-second countdown, then the lights go out.
+5. The host can also **remove** a racer from the roster (they get a notice) or hand
+   the host crown to someone else. Standings update live; the results panel shows
+   finishing order and lap times, and **Race again** restarts from a fresh grid.
+
+The rooms server is a small Node WebSocket service (`server/`). Run it next to the
+dev server:
+
+```bash
+npm install
+npm run dev:all     # rooms server on :8787 + Vite on :3000
+```
+
+For a deployed build, point the client at your room server with
+`VITE_ROOM_URL=wss://your-rooms-host/rooms`. The relay only carries position,
+speed and steering telemetry; race standings are validated server-side.
+
+## 🏎️ Vehicle Dynamics
+
+Racing uses a proper bicycle model rather than a lateral lerp: power-limited
+engine force with a drag curve, tyre grip budgets that fall with speed, load
+transfer, understeer when the nose runs out of grip, and a handbrake that collapses
+rear grip so the tail steps out. Steering is speed-sensitive, so the same input
+turns tightly at 50 km/h and only nudges the nose at 220 km/h.
+
+| Car | Layout | 0–100 | Top speed |
+| :--- | :--- | :--- | :--- |
+| Coupe | RWD · grippy | ≈3.5 s | 245 km/h |
+| Saloon | RWD · balanced | ≈4.2 s | 227 km/h |
+| Tourer | AWD · drift | ≈4.2 s | 220 km/h |
+| Van | AWD · heavy | ≈6.3 s | 194 km/h |
+
 ## ✨ Features
 
 - **Endless Lo-Fi Night Highway**: An infinite, gently curving 4-lane expressway with reflective wet asphalt, streetlights, Tokyo expressway highway gantries, and cat-eye reflectors.
@@ -69,7 +110,8 @@ vercel
 | **Drift / Handbrake** | `Space` | Touch & hold |
 | **Auto-Cruise (Hands-Free)** | `Tab` | Top-right `AUTO CRUISE` button |
 | **Switch Camera View** | `C` | Top-right `VIEW` button |
-| **Change Vehicle** | `V` | Settings → `Drive` → Vehicle |
+| **Change Vehicle** | `V` | Settings → `Drive` → Vehicle (cruise only) |
+| **Race online** | — | `Race online` on the start screen |
 | **Next / Previous Track** | `N` / Cassette buttons | Tape Deck `⏮` / `⏭` |
 | **Play / Pause Music** | `Space` (when on tape) | Tape Deck `▶` / `⏸` |
 | **Pause & Settings** | `Esc` or `P` | Top-right `PAUSE` button |

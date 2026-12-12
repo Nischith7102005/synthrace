@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { vehicleNames } from '../entities/Car.js';
 import { layout, weatherNames } from './layout.js';
+import { RaceController } from './RaceController.js';
 import cover from '../assets/coastal-road.webp';
 import city from '../assets/city.webp';
 import fuji from '../assets/fuji.webp';
@@ -42,6 +43,38 @@ export class UI {
     this.bindSettings();
     this.bindAudio();
     this.bindTouch();
+    this.race = new RaceController(game, this);
+  }
+
+  // Multiplayer: the race session drives its own start so the cruise economy
+  // (auto cruise, traffic, tape deck) is not left half-on.
+  startRace() {
+    this.game.clearInput();
+    this.isPaused = false;
+    if (this.game.race.active) this.race.closeOverlay();
+    if (this.dialog.open) this.dialog.close();
+    this.hasStarted = true;
+    this.racing = true;
+    this.root.classList.add('driving', 'racing');
+    this.startScreen.inert = true;
+    if (!this.sound.isPlaying) this.sound.play();
+    this.sound.setDriving(true);
+  }
+
+  // The countdown runs inside the garage overlay, so the race HUD must already
+  // exist behind it; the panel closes when the lights go out.
+  startRaceHud() {
+    this.game.ui.root.querySelector('#race-hud').hidden = false;
+  }
+
+  endRace() {
+    this.racing = false;
+    this.hasStarted = false;
+    this.root.classList.remove('driving', 'racing');
+    this.startScreen.inert = false;
+    this.sound.setDriving(false);
+    this.dialog.open && this.dialog.close();
+    this.isPaused = false;
   }
 
   start() {
@@ -55,8 +88,11 @@ export class UI {
     this.update(1);
   }
 
+  // The start screen is where multiplayer entry lives, so the button opens the
+  // lobby instead of starting a solo drive.
   bindControls() {
     byId('start-btn').onclick = () => this.start();
+    byId('btn-race').onclick = () => this.race.open();
     byId('btn-controls').onclick = () => this.togglePause('controls');
     byId('btn-settings').onclick = byId('btn-location').onclick = byId('btn-pause').onclick = () => this.togglePause();
     byId('btn-cruise').onclick = () => this.toggleAutoCruise();
@@ -89,6 +125,10 @@ export class UI {
           e.preventDefault();
           this.start();
         }
+        return;
+      }
+      if (this.racing) {
+        if (e.code === 'KeyC') this.switchCamera();
         return;
       }
       if (e.code === 'KeyP' || e.code === 'Escape') this.togglePause();
@@ -129,6 +169,7 @@ export class UI {
   }
 
   toggleAutoCruise() {
+    if (this.racing) return;
     this.car.setCruise(!this.car.autoCruise);
     const active = this.car.autoCruise;
     byId('cruise-status').textContent = active ? 'On' : 'Off';
@@ -269,7 +310,15 @@ export class UI {
     this.hudTick += dt;
     if (this.hudTick < 1 / 15) return;
     this.hudTick %= 1 / 15;
-    if (this.hasStarted) {
+    if (this.racing) {
+      const race = this.game.race;
+      const kmh = Math.round(Math.abs(race.dynamics.speed) * 3.6);
+      byId('hud-speed').textContent = String(kmh).padStart(3, '0');
+      this.revs.style.transform = `scaleX(${Math.min(1, Math.abs(race.dynamics.speed) / race.dynamics.maxSpeed)})`;
+      byId('hud-dist').textContent = `${(race.progress / 1000).toFixed(1)} km`;
+      this.race.update();
+      this.updateLocation();
+    } else if (this.hasStarted) {
       const speed = this.useMph ? this.car.getSpeedMph() : this.car.getSpeedKmH();
       if (speed !== this.speed) {
         byId('hud-speed').textContent = String(speed).padStart(3, '0');

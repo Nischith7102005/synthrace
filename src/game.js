@@ -10,6 +10,7 @@ import { CameraController } from './camera/CameraController.js';
 import { UI } from './ui/UI.js';
 import { Resolution } from './render/Resolution.js';
 import { RoadMirror } from './render/RoadMirror.js';
+import { RaceMode } from './race/RaceMode.js';
 
 const drivingKeys = {
   KeyW: 'forward', ArrowUp: 'forward', KeyS: 'backward', ArrowDown: 'backward',
@@ -40,6 +41,7 @@ export class Game {
     this.traffic = new Traffic(this.scene, this.roadSystem, assets);
     this.weather = new Weather(this.scene);
     this.cameraController = new CameraController(this.camera);
+    this.race = new RaceMode(this);
     this.mirror = new RoadMirror(this.roadSystem);
     this.resolution = new Resolution(this.renderer, this.mirror);
     this.setupLighting();
@@ -94,7 +96,8 @@ export class Game {
     window.addEventListener('keydown', event => {
       const key = drivingKeys[event.code];
       if (!key || event.defaultPrevented || !this.ui.hasStarted || this.ui.isPaused ||
-          event.target.matches('input, textarea, select, [contenteditable]')) return;
+          event.target.matches('input, textarea, select, [contenteditable]') ||
+          (this.ui.race?.isOpen && !this.race.active)) return;
       event.preventDefault();
       if (this.car.autoCruise) this.ui.toggleAutoCruise();
       this.input[key] = true;
@@ -108,6 +111,7 @@ export class Game {
   }
 
   update(dt) {
+    if (this.race.active) return this.updateRace(dt);
     // Bound physics steps, but integrate the entire frame including its remainder.
     // The renderer, camera, scenery, mixer and HUD are never run per substep.
     const steps = Math.ceil(dt * 90);
@@ -131,9 +135,65 @@ export class Game {
     this.scene.environmentRotation.y = Math.sin(car.z * 0.042) * 0.38;
   }
 
+  // Multiplayer: the cruise traffic is paused and the race owns the camera.
+  updateRace(dt) {
+    const race = this.race;
+    race.update(dt, this.input);
+    this.scrollRaceWorld(race.dynamics.z);
+    this.biomes.update(dt, race.dynamics.z);
+    this.weather.update(dt, { group: race.carMesh, z: race.dynamics.z });
+    if (this.flyingCreatures.group.visible) this.flyingCreatures.update(dt, race.dynamics.z);
+    this.cameraController.update(dt, race.cameraGroup);
+    const wet = this.roadSystem.asphaltMat.uniforms.wet;
+    wet.value = THREE.MathUtils.damp(wet.value, this.weather.currentMode === 'rain' ? 1 : 0.22, 1.4, dt);
+    const lampZ = Math.round((race.dynamics.z + 6) / 32) * 32 - 6;
+    this.roadSystem.place(this.keyLight, lampZ, race.dynamics.x > 0 ? 6.9 : -6.9);
+    this.keyLight.position.y += 8.68;
+  }
+
+  // The road chunks, lamps and gantries are laid out in continuous laps in the
+  // main game. A race is a finite course, so instead of wrapping geometry past
+  // its cover it recycles a chunk only when the player has left it behind —
+  // staying flat and straight under the race's zeroed road curves.
+  scrollRaceWorld(z) {
+    const road = this.roadSystem;
+    const covered = road.chunkLength * road.numChunks;
+    let moved = false;
+    for (const chunk of road.chunks) {
+      // Skip while the chunk is still near the player; wrap only once its far
+      // end is more than 150 m behind (same rule as the cruise loop).
+      if (chunk.z - road.chunkLength - z <= 150) continue;
+      chunk.z -= covered;
+      for (const part of chunk.surfaces) part.bend(road, chunk.z);
+      // Chunk-local walls move with the chunk; the deck's world-space vertices
+      // are rewritten above, so the old offset is harmless for it and required
+      // for the walls.
+      moved = true;
+    }
+    for (const light of road.streetlights) {
+      if (light.userData.baseZ - z <= 180) continue;
+      light.userData.baseZ -= covered;
+      road.placeLamp(light);
+      moved = true;
+    }
+    for (const gantry of road.gantries) {
+      if (gantry.userData.baseZ - z <= 175) continue;
+      gantry.userData.baseZ -= 224 * road.gantries.length;
+      road.place(gantry, gantry.userData.baseZ);
+      moved = true;
+    }
+    const uniforms = road.asphaltMat.uniforms;
+    if (this.race.carMesh) {
+      this.race.carMesh.updateMatrix();
+      uniforms.toCar.value.copy(this.race.carMesh.matrix).invert();
+    }
+    uniforms.brake.value = this.race.dynamics.braking;
+    return moved;
+  }
+
   render() {
     this.renderer.info.reset();
-    this.mirror.render(this.renderer, this.scene, this.camera, this.car);
+    this.mirror.render(this.renderer, this.scene, this.camera, this.race.active ? this.race.carMesh : this.car);
     this.renderer.render(this.scene, this.camera);
   }
 

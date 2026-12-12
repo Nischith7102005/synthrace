@@ -434,6 +434,36 @@ export class SoundManager {
     }
   }
 
+  // Short filtered-noise burst for a tyre scrub at the grip limit.
+  playTyreScrub(intensity = 0.6) {
+    if (!this.audioCtx || this.isMuted) return;
+    try {
+      const now = this.audioCtx.currentTime;
+      const length = 0.22;
+      const buffer = this.audioCtx.createBuffer(1, this.audioCtx.sampleRate * length, this.audioCtx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const fade = 1 - i / data.length;
+        data[i] = (Math.random() * 2 - 1) * fade;
+      }
+      const source = this.audioCtx.createBufferSource();
+      source.buffer = buffer;
+      const band = this.audioCtx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = 1850;
+      band.Q.value = 0.85;
+      const gain = this.audioCtx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.05 + 0.11 * intensity, now + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + length);
+      source.connect(band).connect(gain).connect(this.sfxGain);
+      source.start(now);
+      source.stop(now + length + 0.02);
+    } catch (error) {
+      // A scrub is cosmetic; never let it break the render loop.
+    }
+  }
+
   // Ethereal bump / respawn chime
   playRespawnChime() {
     if (!this.audioCtx) return;
