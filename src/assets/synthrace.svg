@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 531 193" role="img" aria-label="Synthrace">
+  <defs>
+    <linearGradient id="chrome" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#e5eaf9"/>
+    </linearGradient>
+    <linearGradient id="redline" x2="0" y2="1">
+      <stop stop-color="#ff436f"/><stop offset="1" stop-color="#ff155d"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(52) skewX(-15)" fill-rule="evenodd">
+    <g fill="url(#chrome)">
+      <path d="M15 0H91V22H31L28 25V32L31 35H77L91 49V78L77 92H0V70H60L63 67V60L60 57H15L0 42V15Z"/>
+      <path transform="translate(95)" d="M0 0H32L49 32L66 0H98L63 58V92H35V58Z"/>
+      <path transform="translate(196)" d="M0 0H29L67 49V0H94V92H65L27 43V92H0Z"/>
+      <path transform="translate(296)" d="M0 0H86V24H57V92H29V24H0Z"/>
+      <path transform="translate(388)" d="M0 0H28V34H62V0H90V92H62V58H28V92H0Z"/>
+    </g>
+    <g transform="translate(0 101)" fill="url(#redline)">
+      <path d="M0 0H80L95 15V46L81 60H72L97 92H64L41 62H28V92H0ZM28 22V40H64L67 37V25L64 22Z"/>
+      <path transform="translate(98)" d="M0 92L34 0H78L112 92H82L77 76H35L30 92ZM43 54H69L58 22H54Z"/>
+      <path transform="translate(213)" d="M17 0H91V24H33L28 29V63L33 68H91V92H17L0 75V17Z"/>
+      <path transform="translate(312)" d="M0 0H87V22H27V35H76V56H27V70H87V92H0Z"/>
+      <path d="M409 0H426V92H409Z"/>
+      <path d="M435 0H450V92H435Z" opacity=".71"/>
+      <path d="M459 0H472V92H459Z" opacity=".4"/>
+    </g>
+  </g>
+</svg>

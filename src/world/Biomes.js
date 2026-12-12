@@ -1,769 +1,332 @@
-// Biomes.js - Dynamic Changing Sceneries: Neo-Tokyo, Sakura Night, Ocean Coast, Pine Aurora & Crystal Canyon
 import * as THREE from 'three';
+import { createSky } from './Sky.js';
+import { Instances, plane, unlit } from './Instances.js';
+import { glow, halo } from '../render/assets.js';
+
+const span = 672;
+const sides = [-1, 1];
+const definitions = [
+  { id: 'neotokyo', name: 'Neo-Tokyo', fog: 0x3b467b, tint: [1.22, 0.89, 1.06] },
+  { id: 'sakura', name: 'Sakura Night', fog: 0x614168, tint: [1.55, 0.66, 0.98] },
+  { id: 'coastal', name: 'Coastal Breeze', fog: 0x1b4d73, tint: [0.6, 1.13, 1.16] },
+  { id: 'aurora', name: 'Pine Aurora', fog: 0x244953, tint: [0.44, 0.87, 0.68] },
+  { id: 'crystal', name: 'Crystal Canyon', fog: 0x462c70, tint: [1.61, 0.56, 1.25] }
+];
+
+// Restrict the plane to one rectangle of a texture atlas without cloning textures.
+function atlas(mesh, u, width) {
+  const uv = mesh.geometry.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setX(i, u + width * (0.003 + 0.994 * uv.getX(i)));
+  return mesh;
+}
 
 export class Biomes {
-  constructor(scene, roadSystem) {
+  constructor(scene, roadSystem, assets = {}) {
     this.scene = scene;
     this.roadSystem = roadSystem;
-    this.group = new THREE.Group();
-    this.scene.add(this.group);
-
-    // Biome definitions
-    this.biomeList = [
-      { id: 'neotokyo', name: 'Neo-Tokyo Midnight', fog: 0x110f24, light: 0xa855f7, ambient: 0x1e1b4b, moon: 0xf472b6 },
-      { id: 'sakura', name: 'Sakura Night', fog: 0x1f0e24, light: 0xf43f5e, ambient: 0x3b0764, moon: 0xfda4af },
-      { id: 'coastal', name: 'Coastal Breeze', fog: 0x081e2b, light: 0x06b6d4, ambient: 0x0c4a6e, moon: 0x7dd3fc },
-      { id: 'aurora', name: 'Misty Pine Aurora', fog: 0x091c1b, light: 0x10b981, ambient: 0x064e3b, moon: 0x6ee7b7 },
-      { id: 'crystal', name: 'Celestial Dreamscape', fog: 0x180b29, light: 0xec4899, ambient: 0x2e1065, moon: 0xe879f9 }
-    ];
-
-    this.currentBiomeIndex = 0;
-    this.targetBiomeIndex = 0;
-    this.transitionProgress = 1.0; // 0 to 1
-    this.transitionSpeed = 0.4; // seconds to blend
-
-    this.autoCycleTime = 75; // seconds per scenery
+    this.sky = createSky(assets);
+    scene.add(this.sky);
+    this.biomeList = definitions;
+    this.autoCycleTime = 75;
     this.autoCycleTimer = 0;
     this.autoCycleEnabled = true;
-
-    // Scenery object pools
-    this.cityBuildings = [];
-    this.sakuraTrees = [];
-    this.toriiGates = [];
-    this.palmTrees = [];
-    this.oceanMesh = null;
-    this.lighthouse = null;
-    this.pineTrees = [];
-    this.auroraRibbons = [];
-    this.crystalClusters = [];
-    this.fallingPetals = null;
-
-    // Shared Materials
-    this.initSharedMaterials();
-    this.initCelestialSky();
-    this.initCityBuildings();
-    this.initSakuraElements();
-    this.initCoastalElements();
-    this.initPineAuroraElements();
-    this.initCrystalElements();
-    this.initSakuraPetals();
-
-    this.tempColor1 = new THREE.Color();
-    this.tempColor2 = new THREE.Color();
-    this.blendedFogColor = new THREE.Color();
-
+    this.time = 0;
+    this.temp = new THREE.Object3D();
+    this.tint = new THREE.Color();
+    this.fog = new THREE.Color();
+    this.layers = definitions.map(() => {
+      const group = new THREE.Group();
+      scene.add(group);
+      return { group, pools: [], materials: new Map() };
+    });
+    this.addCity(assets);
+    this.addSakura(assets);
+    this.addCoast(assets);
+    this.addForest(assets);
+    this.addCrystals();
+    for (const layer of this.layers) {
+      layer.group.traverse(node => {
+        if (!node.material) return;
+        const mat = node.material;
+        mat.transparent = true;
+        mat.forceSinglePass = true;
+        layer.materials.set(mat, mat.opacity);
+      });
+    }
     this.applyBiomeInstant(0);
   }
 
-  initSharedMaterials() {
-    // City building materials
-    this.buildingMat = new THREE.MeshStandardMaterial({
-      color: 0x121420,
-      roughness: 0.5,
-      metalness: 0.3
-    });
+  // Populate each batch once. While driving only the instances that passed the
+  // rear cutoff change. Inactive biomes catch up in one hop when re-enabled.
+  pool(index, templates, items) {
+    const layer = this.layers[index];
+    const batches = templates.filter(Boolean).map(mesh => new Instances(layer.group, mesh, items.length));
+    const pool = { batches, items };
+    layer.pools.push(pool);
+    for (let i = 0; i < items.length; i++) this.place(pool, i);
+  }
 
-    // Window canvas texture with warm lofi glowing windows
-    const winCanvas = document.createElement('canvas');
-    winCanvas.width = 128;
-    winCanvas.height = 256;
-    const wctx = winCanvas.getContext('2d');
-    wctx.fillStyle = '#10121d';
-    wctx.fillRect(0, 0, 128, 256);
+  place(pool, index) {
+    const { z, x, y = 0, yaw = 0, w = 1, h = 1, d = 1, color } = pool.items[index];
+    const temp = this.temp;
+    this.roadSystem.place(temp, z, x);
+    temp.position.y += y;
+    temp.rotation.y += yaw;
+    temp.scale.set(w, h, d);
+    for (const batch of pool.batches) {
+      batch.put(index, temp);
+      if (color && !batch.instanceColor?.needsUpdate) {
+        batch.setColorAt(index, color);
+        batch.instanceColor.needsUpdate = true;
+      }
+    }
+  }
 
-    // Draw grid of warm lit windows
-    for (let y = 8; y < 250; y += 14) {
-      for (let x = 6; x < 122; x += 12) {
-        if (Math.random() > 0.4) {
-          const colors = ['#fde047', '#fb923c', '#38bdf8', '#f472b6', '#a78bfa'];
-          wctx.fillStyle = colors[Math.floor(Math.random() * colors.length)];
-          wctx.fillRect(x, y, 7, 9);
+  addCity(assets) {
+    // Seeded placement keeps the skyline stable across reloads and biome swaps.
+    let seed = 721;
+    const random = () => ((seed = seed * 16807 % 2147483647) - 1) / 2147483646;
+    const blocks = [], tops = [];
+    const signs = Array.from({ length: 8 }, () => []);
+    const facade = new THREE.BoxGeometry(1, 1, 1);
+    const uv = facade.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setY(i, uv.getY(i) * 1.55);
+    const tower = new THREE.Mesh(facade, unlit(0xffffff, assets.glass));
+    for (const side of sides) {
+      for (let row = 0; row < 2; row++) {
+        const count = row === 0 ? 20 : 13;
+        for (let i = 0; i < count; i++) {
+          const z = (3 - i) * span / count + (side < 0 ? 0 : -14) + random() * 6;
+          const w = 13 + random() * 9 + 6 * row;
+          const d = 17 + random() * 14;
+          const h = 20 + random() * 13 + row * 19;
+          const x = side * (20 + random() * 16 + w / 2 + row * 37);
+          const color = new THREE.Color().setRGB(0.46 + random() * 0.52, 0.46 + random() * 0.42, 0.73 + random() * 0.42);
+          blocks.push({ x, z, w, d, h, y: h / 2 - 16, color });
+          tops.push({ x, z, w: w * 0.6, d: d * 0.68, h: 2.25, y: h - 15.05 });
+          if (!row && i % 3 !== 2) {
+            const num = (i + (side === 1 ? 5 : 0)) % signs.length;
+            const scale = 1.75 + random() * 1.36;
+            signs[num].push({ x: x - side * (w / 2 - 0.26), z: z + d * 0.5 + 0.25,
+              y: Math.max(3.5, h - 20), w: scale, h: scale * 4, yaw: -side * 0.16 });
+          }
         }
       }
     }
-
-    this.windowTex = new THREE.CanvasTexture(winCanvas);
-    this.windowTex.colorSpace = THREE.SRGBColorSpace;
-    this.windowTex.wrapS = THREE.RepeatWrapping;
-    this.windowTex.wrapT = THREE.RepeatWrapping;
-    this.windowTex.repeat.set(2, 6);
-
-    this.buildingWindowMat = new THREE.MeshBasicMaterial({
-      map: this.windowTex
-    });
-
-    // Foliage materials
-    this.trunkMat = new THREE.MeshStandardMaterial({ color: 0x271911, roughness: 0.9 });
-    this.sakuraMat = new THREE.MeshStandardMaterial({
-      color: 0xf472b6,
-      emissive: 0xdb2777,
-      emissiveIntensity: 0.45,
-      roughness: 0.6,
-      flatShading: true
-    });
-    this.pineMat = new THREE.MeshStandardMaterial({
-      color: 0x064e3b,
-      emissive: 0x022c22,
-      emissiveIntensity: 0.3,
-      roughness: 0.8,
-      flatShading: true
-    });
-    this.palmFoliageMat = new THREE.MeshStandardMaterial({
-      color: 0x059669,
-      roughness: 0.6,
-      side: THREE.DoubleSide
-    });
-
-    // Torii Gate material
-    this.toriiMat = new THREE.MeshStandardMaterial({
-      color: 0xb91c1c,
-      emissive: 0x7f1d1d,
-      emissiveIntensity: 0.4,
-      roughness: 0.4
-    });
-
-    // Crystal Material
-    this.crystalMat = new THREE.MeshStandardMaterial({
-      color: 0xc084fc,
-      emissive: 0x9333ea,
-      emissiveIntensity: 0.75,
-      roughness: 0.15,
-      metalness: 0.4,
-      flatShading: true
-    });
-  }
-
-  // Giant glowing moon & celestial star dome
-  initCelestialSky() {
-    this.skyGroup = new THREE.Group();
-    this.group.add(this.skyGroup);
-
-    // Textured lunar sphere: soft crater relief reads much better than a flat disc at distance.
-    const moonCanvas = document.createElement('canvas');
-    moonCanvas.width = 512;
-    moonCanvas.height = 256;
-    const moonCtx = moonCanvas.getContext('2d');
-    const moonGradient = moonCtx.createLinearGradient(0, 0, 0, moonCanvas.height);
-    moonGradient.addColorStop(0, '#d9d9ce');
-    moonGradient.addColorStop(0.5, '#c9cbbf');
-    moonGradient.addColorStop(1, '#a9b0aa');
-    moonCtx.fillStyle = moonGradient;
-    moonCtx.fillRect(0, 0, moonCanvas.width, moonCanvas.height);
-    for (let i = 0; i < 42; i++) {
-      const x = (i * 137.5 + 29) % moonCanvas.width;
-      const y = 22 + ((i * 73) % 210);
-      const radius = 4 + ((i * 19) % 16);
-      const crater = moonCtx.createRadialGradient(x - radius * 0.28, y - radius * 0.28, 1, x, y, radius);
-      crater.addColorStop(0, 'rgba(246, 245, 229, 0.42)');
-      crater.addColorStop(0.56, 'rgba(189, 194, 185, 0.22)');
-      crater.addColorStop(1, 'rgba(89, 101, 99, 0.18)');
-      moonCtx.fillStyle = crater;
-      moonCtx.beginPath();
-      moonCtx.arc(x, y, radius, 0, Math.PI * 2);
-      moonCtx.fill();
-    }
-    const moonTexture = new THREE.CanvasTexture(moonCanvas);
-    moonTexture.colorSpace = THREE.SRGBColorSpace;
-    this.moonMat = new THREE.MeshBasicMaterial({
-      map: moonTexture,
-      color: 0xf0eee0,
-      transparent: true,
-      opacity: 0.96
-    });
-    const moonGeo = new THREE.SphereGeometry(48, 48, 32);
-    this.moonMesh = new THREE.Mesh(moonGeo, this.moonMat);
-    this.moonMesh.position.set(120, 150, -850);
-    this.skyGroup.add(this.moonMesh);
-
-    // Moon Glow Halo (soft radial aura)
-    const haloCanvas = document.createElement('canvas');
-    haloCanvas.width = 256;
-    haloCanvas.height = 256;
-    const hctx = haloCanvas.getContext('2d');
-    const grad = hctx.createRadialGradient(128, 128, 40, 128, 128, 128);
-    grad.addColorStop(0, 'rgba(244, 114, 182, 0.4)');
-    grad.addColorStop(0.5, 'rgba(168, 85, 247, 0.15)');
-    grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    hctx.fillStyle = grad;
-    hctx.fillRect(0, 0, 256, 256);
-
-    const haloTex = new THREE.CanvasTexture(haloCanvas);
-    haloTex.colorSpace = THREE.SRGBColorSpace;
-    const haloGeo = new THREE.PlaneGeometry(160, 160);
-    const haloMat = new THREE.MeshBasicMaterial({
-      map: haloTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
-    });
-    const haloMesh = new THREE.Mesh(haloGeo, haloMat);
-    haloMesh.position.set(120, 150, -855);
-    this.skyGroup.add(haloMesh);
-
-    // Stars Field (350 twinkling stars)
-    const starCount = 400;
-    const starGeo = new THREE.BufferGeometry();
-    const starPos = new Float32Array(starCount * 3);
-    const starColors = new Float32Array(starCount * 3);
-
-    for (let i = 0; i < starCount; i++) {
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.random() * Math.PI * 0.45; // upper hemisphere
-      const dist = 900;
-
-      starPos[i * 3] = dist * Math.sin(phi) * Math.sin(theta);
-      starPos[i * 3 + 1] = dist * Math.cos(phi) + 50;
-      starPos[i * 3 + 2] = -Math.abs(dist * Math.sin(phi) * Math.cos(theta));
-
-      const col = Math.random() > 0.4 ? [0.95, 0.95, 1.0] : [0.9, 0.7, 1.0];
-      starColors[i * 3] = col[0];
-      starColors[i * 3 + 1] = col[1];
-      starColors[i * 3 + 2] = col[2];
-    }
-
-    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-    starGeo.setAttribute('color', new THREE.BufferAttribute(starColors, 3));
-
-    const starMat = new THREE.PointsMaterial({
-      size: 2.8,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.9
-    });
-
-    this.starPoints = new THREE.Points(starGeo, starMat);
-    this.skyGroup.add(this.starPoints);
-
-    // Mount Fuji Silhouette in distance
-    const fujiShape = new THREE.Shape();
-    fujiShape.moveTo(-160, 0);
-    fujiShape.lineTo(-30, 95);
-    fujiShape.lineTo(30, 95);
-    fujiShape.lineTo(160, 0);
-    fujiShape.closePath();
-
-    const fujiGeo = new THREE.ShapeGeometry(fujiShape);
-    const fujiMat = new THREE.MeshBasicMaterial({
-      color: 0x090a14,
-      side: THREE.DoubleSide
-    });
-    this.fujiMesh = new THREE.Mesh(fujiGeo, fujiMat);
-    this.fujiMesh.position.set(-80, 0, -820);
-    this.skyGroup.add(this.fujiMesh);
-  }
-
-  // 1. Neo-Tokyo Skyscrapers & Neon Billboards
-  initCityBuildings() {
-    this.cityGroup = new THREE.Group();
-    this.group.add(this.cityGroup);
-
-    const numBuildings = 36;
-    for (let i = 0; i < numBuildings; i++) {
-      const bGroup = new THREE.Group();
-
-      const width = 16 + Math.random() * 18;
-      const height = 45 + Math.random() * 75;
-      const depth = 16 + Math.random() * 20;
-
-      const geo = new THREE.BoxGeometry(width, height, depth);
-      const mesh = new THREE.Mesh(geo, this.buildingWindowMat);
-      mesh.position.y = height * 0.5;
-      bGroup.add(mesh);
-
-      // Neon rooftop antenna or billboard
-      if (Math.random() > 0.4) {
-        const signGeo = new THREE.PlaneGeometry(8, 4);
-        const signMat = new THREE.MeshBasicMaterial({
-          color: Math.random() > 0.5 ? 0xf43f5e : 0x06b6d4,
-          side: THREE.DoubleSide
-        });
-        const signMesh = new THREE.Mesh(signGeo, signMat);
-        signMesh.position.set(0, height + 2.5, 0);
-        bGroup.add(signMesh);
-      }
-
-      const side = (i % 2 === 0) ? -1 : 1;
-      const offsetDist = 32 + Math.random() * 45;
-      const z = - (i * 35 + Math.random() * 15);
-
-      bGroup.userData = { side, offsetDist, baseZ: z };
-      this.positionSceneryObject(bGroup, z, offsetDist * side);
-
-      this.cityGroup.add(bGroup);
-      this.cityBuildings.push(bGroup);
+    this.pool(0, [tower], blocks);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(), unlit(0x131931));
+    this.pool(0, [roof], tops);
+    const neon = unlit(0xffffff, assets.neon);
+    for (let i = 0; i < signs.length; i++) {
+      const panel = atlas(plane(1, 1, neon, 0, 0, 0), i / signs.length, 1 / signs.length);
+      this.pool(0, [panel], signs[i]);
     }
   }
 
-  // 2. Sakura Trees & Torii Gates
-  initSakuraElements() {
-    this.sakuraGroup = new THREE.Group();
-    this.group.add(this.sakuraGroup);
-
-    // Sakura Trees
-    const numTrees = 36;
-    for (let i = 0; i < numTrees; i++) {
-      const tGroup = new THREE.Group();
-
-      // Trunk
-      const trunkGeo = new THREE.CylinderGeometry(0.5, 0.8, 7, 5);
-      trunkGeo.translate(0, 3.5, 0);
-      const trunk = new THREE.Mesh(trunkGeo, this.trunkMat);
-      tGroup.add(trunk);
-
-      // Pink Sakura Canopy (cluster of 3 soft low-poly spheres)
-      for (let j = 0; j < 3; j++) {
-        const canopyGeo = new THREE.DodecahedronGeometry(3.5 + Math.random() * 1.5);
-        const canopy = new THREE.Mesh(canopyGeo, this.sakuraMat);
-        canopy.position.set(
-          (Math.random() - 0.5) * 2.5,
-          7.5 + j * 1.5,
-          (Math.random() - 0.5) * 2.5
-        );
-        tGroup.add(canopy);
-      }
-
-      const side = (i % 2 === 0) ? -1 : 1;
-      const offsetDist = 18 + Math.random() * 20;
-      const z = - (i * 32);
-
-      tGroup.userData = { side, offsetDist, baseZ: z };
-      this.positionSceneryObject(tGroup, z, offsetDist * side);
-
-      this.sakuraGroup.add(tGroup);
-      this.sakuraTrees.push(tGroup);
-    }
-
-    // Torii Gates crossing over the highway
-    const numTorii = 4;
-    for (let i = 0; i < numTorii; i++) {
-      const toriiGroup = new THREE.Group();
-      const span = this.roadSystem.roadWidth + 4;
-      const height = 11;
-
-      // Pillars
-      const p1 = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, height, 8), this.toriiMat);
-      p1.position.set(-span * 0.5, height * 0.5, 0);
-      toriiGroup.add(p1);
-
-      const p2 = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.8, height, 8), this.toriiMat);
-      p2.position.set(span * 0.5, height * 0.5, 0);
-      toriiGroup.add(p2);
-
-      // Upper Lintels (Kasagi)
-      const topBeam = new THREE.Mesh(new THREE.BoxGeometry(span + 5, 0.9, 1.2), this.toriiMat);
-      topBeam.position.set(0, height + 0.4, 0);
-      toriiGroup.add(topBeam);
-
-      const midBeam = new THREE.Mesh(new THREE.BoxGeometry(span + 1, 0.6, 0.8), this.toriiMat);
-      midBeam.position.set(0, height - 1.6, 0);
-      toriiGroup.add(midBeam);
-
-      const z = - (i * 260 + 120);
-      toriiGroup.userData = { baseZ: z };
-      this.positionSceneryObject(toriiGroup, z, 0);
-
-      this.sakuraGroup.add(toriiGroup);
-      this.toriiGates.push(toriiGroup);
-    }
-  }
-
-  // 3. Coastal Highway & Lighthouse
-  initCoastalElements() {
-    this.coastalGroup = new THREE.Group();
-    this.group.add(this.coastalGroup);
-
-    // Ocean Surface Plane on right side
-    const oceanGeo = new THREE.PlaneGeometry(350, 1400, 20, 20);
-    oceanGeo.rotateX(-Math.PI / 2);
-    this.oceanMat = new THREE.MeshStandardMaterial({
-      color: 0x072635,
-      roughness: 0.15,
-      metalness: 0.65,
-      flatShading: true
-    });
-    this.oceanMesh = new THREE.Mesh(oceanGeo, this.oceanMat);
-    this.oceanMesh.position.set(190, -1.5, -600);
-    this.coastalGroup.add(this.oceanMesh);
-
-    // Palm Trees along coastal shoulder
-    const numPalms = 28;
-    for (let i = 0; i < numPalms; i++) {
-      const pGroup = new THREE.Group();
-
-      // Slanted curved trunk
-      const trunkGeo = new THREE.CylinderGeometry(0.35, 0.6, 10, 6);
-      trunkGeo.translate(0, 5, 0);
-      const trunk = new THREE.Mesh(trunkGeo, this.trunkMat);
-      trunk.rotation.z = (Math.random() - 0.5) * 0.3;
-      pGroup.add(trunk);
-
-      // Fronds
-      for (let f = 0; f < 6; f++) {
-        const frondAngle = (f / 6) * Math.PI * 2;
-        const frondGeo = new THREE.PlaneGeometry(1.2, 5.5);
-        frondGeo.translate(0, 2.7, 0);
-        const frond = new THREE.Mesh(frondGeo, this.palmFoliageMat);
-        frond.position.set(0, 10, 0);
-        frond.rotation.y = frondAngle;
-        frond.rotation.x = 0.8;
-        pGroup.add(frond);
-      }
-
-      const offsetDist = 18 + Math.random() * 8;
-      const z = - (i * 38);
-
-      pGroup.userData = { side: 1, offsetDist, baseZ: z };
-      this.positionSceneryObject(pGroup, z, offsetDist);
-
-      this.coastalGroup.add(pGroup);
-      this.palmTrees.push(pGroup);
-    }
-
-    // Lighthouse with rotating light beam
-    this.lighthouseGroup = new THREE.Group();
-    const lhBase = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 4.5, 26, 8), this.toriiMat);
-    lhBase.position.y = 13;
-    this.lighthouseGroup.add(lhBase);
-
-    // Rotating lantern beam
-    const beamGeo = new THREE.ConeGeometry(80, 260, 12, 1, true);
-    beamGeo.rotateX(-Math.PI / 2);
-    beamGeo.translate(0, 0, -130);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xfef08a,
-      transparent: true,
-      opacity: 0.18,
-      blending: THREE.AdditiveBlending,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
-    this.lighthouseBeam = new THREE.Mesh(beamGeo, beamMat);
-    this.lighthouseBeam.position.set(0, 26, 0);
-    this.lighthouseGroup.add(this.lighthouseBeam);
-
-    this.lighthouseGroup.position.set(220, 0, -450);
-    this.coastalGroup.add(this.lighthouseGroup);
-  }
-
-  // 4. Pine Forest & Aurora Borealis
-  initPineAuroraElements() {
-    this.pineGroup = new THREE.Group();
-    this.group.add(this.pineGroup);
-
-    const numPines = 40;
-    for (let i = 0; i < numPines; i++) {
-      const pGroup = new THREE.Group();
-
-      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.5, 4, 5), this.trunkMat);
-      trunk.position.y = 2;
-      pGroup.add(trunk);
-
-      // 3 Tiers of Cones
-      for (let c = 0; c < 3; c++) {
-        const coneGeo = new THREE.ConeGeometry(3.5 - c * 0.8, 4.5, 6);
-        const cone = new THREE.Mesh(coneGeo, this.pineMat);
-        cone.position.y = 4.5 + c * 2.8;
-        pGroup.add(cone);
-      }
-
-      const side = (i % 2 === 0) ? -1 : 1;
-      const offsetDist = 18 + Math.random() * 30;
-      const z = - (i * 30);
-
-      pGroup.userData = { side, offsetDist, baseZ: z };
-      this.positionSceneryObject(pGroup, z, offsetDist * side);
-
-      this.pineGroup.add(pGroup);
-      this.pineTrees.push(pGroup);
-    }
-
-    // Aurora Borealis dancing ribbons
-    for (let a = 0; a < 3; a++) {
-      const ribbonGeo = new THREE.PlaneGeometry(600, 90, 32, 4);
-      const ribbonMat = new THREE.MeshBasicMaterial({
-        color: a === 0 ? 0x10b981 : a === 1 ? 0x06b6d4 : 0xa855f7,
-        transparent: true,
-        opacity: 0.35,
-        blending: THREE.AdditiveBlending,
-        side: THREE.DoubleSide,
-        depthWrite: false
-      });
-      const ribbon = new THREE.Mesh(ribbonGeo, ribbonMat);
-      ribbon.position.set(0, 140 + a * 20, -700 - a * 60);
-      ribbon.rotation.x = 0.2;
-      this.pineGroup.add(ribbon);
-      this.auroraRibbons.push(ribbon);
-    }
-  }
-
-  // 5. Celestial Crystal Monoliths & Rings
-  initCrystalElements() {
-    this.crystalGroup = new THREE.Group();
-    this.group.add(this.crystalGroup);
-
-    const numCrystals = 28;
-    for (let i = 0; i < numCrystals; i++) {
-      const cGroup = new THREE.Group();
-
-      // Cluster of hexagonal crystal spikes
-      for (let k = 0; k < 3; k++) {
-        const height = 9 + Math.random() * 12;
-        const radius = 1.0 + Math.random() * 1.2;
-        const spikeGeo = new THREE.CylinderGeometry(0.1, radius, height, 6);
-        spikeGeo.translate(0, height * 0.5, 0);
-        const spike = new THREE.Mesh(spikeGeo, this.crystalMat);
-        spike.rotation.z = (Math.random() - 0.5) * 0.4;
-        spike.rotation.x = (Math.random() - 0.5) * 0.4;
-        spike.position.set((Math.random() - 0.5) * 3, 0, (Math.random() - 0.5) * 3);
-        cGroup.add(spike);
-      }
-
-      const side = (i % 2 === 0) ? -1 : 1;
-      const offsetDist = 18 + Math.random() * 25;
-      const z = - (i * 38);
-
-      cGroup.userData = { side, offsetDist, baseZ: z };
-      this.positionSceneryObject(cGroup, z, offsetDist * side);
-
-      this.crystalGroup.add(cGroup);
-      this.crystalClusters.push(cGroup);
-    }
-
-    // Giant Planetary Rings in sky
-    const ringGeo = new THREE.RingGeometry(180, 240, 48);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xc084fc,
-      transparent: true,
-      opacity: 0.25,
-      side: THREE.DoubleSide,
-      blending: THREE.AdditiveBlending
-    });
-    this.cosmicRing = new THREE.Mesh(ringGeo, ringMat);
-    this.cosmicRing.position.set(-60, 220, -820);
-    this.cosmicRing.rotation.x = 1.2;
-    this.cosmicRing.rotation.y = 0.5;
-    this.crystalGroup.add(this.cosmicRing);
-  }
-
-  // Sakura Petals Particle System
-  initSakuraPetals() {
-    const count = 180;
-    const geo = new THREE.BufferGeometry();
-    const pos = new Float32Array(count * 3);
-    const velocities = [];
-
+  trees(assets, index, u, width, count, minHeight, ratio, spread) {
+    const leaves = unlit(0xffffff, assets.trees);
+    leaves.alphaTest = 0.29;
+    leaves.side = THREE.DoubleSide;
+    const tree = atlas(plane(1, 1, leaves, 0, 0.5, 0), u, width);
+    const items = [];
     for (let i = 0; i < count; i++) {
-      pos[i * 3] = (Math.random() - 0.5) * 60;
-      pos[i * 3 + 1] = Math.random() * 25 + 1;
-      pos[i * 3 + 2] = -Math.random() * 200;
-
-      velocities.push({
-        x: (Math.random() - 0.5) * 2.0,
-        y: -1.2 - Math.random() * 1.5,
-        z: -Math.random() * 2.0,
-        rot: Math.random() * Math.PI
+      const side = i % 2 === 0 ? -1 : 1;
+      const h = minHeight * (1 + Math.random() * 0.8);
+      const brightness = 0.4 + Math.random() * 0.4;
+      items.push({
+        x: side * (13 + Math.random() * spread), z: 126 - span * i / count,
+        y: -2, yaw: -side * (0.15 + Math.random() * 0.61), h, w: h * ratio * (i % 3 ? 1 : -1),
+        color: new THREE.Color().setScalar(brightness)
       });
     }
-
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-
-    const mat = new THREE.PointsMaterial({
-      color: 0xf472b6,
-      size: 1.2,
-      transparent: true,
-      opacity: 0.85
-    });
-
-    this.fallingPetals = new THREE.Points(geo, mat);
-    this.fallingPetals.userData = { velocities, count };
-    this.group.add(this.fallingPetals);
+    this.pool(index, [tree], items);
   }
 
-  positionSceneryObject(obj, z, offsetDistance) {
-    const rx = this.roadSystem.getRoadCenterX(z);
-    const ry = this.roadSystem.getRoadCenterY(z);
-    const angle = this.roadSystem.getRoadAngle(z);
-
-    obj.position.set(
-      rx + Math.cos(angle) * offsetDistance,
-      ry,
-      z + Math.sin(angle) * offsetDistance
-    );
-    obj.rotation.y = angle;
+  fixture(assets, name) {
+    const source = assets.fixtures?.getObjectByName(name);
+    if (!source) return null;
+    const mesh = source.clone();
+    mesh.material = source.material.clone();
+    return mesh;
   }
 
-  // Switch Biome
+  addSakura(assets) {
+    this.trees(assets, 1, 0, 0.5, 126, 10, 1.04, 10);
+    const gates = Array.from({ length: 4 }, (_, i) => ({ x: 0, z: -48 - i * span / 4 }));
+    this.pool(1, [this.fixture(assets, 'Torii')], gates);
+    const points = new Float32Array(220 * 3);
+    for (let i = 0; i < points.length; i += 3) {
+      points[i] = (Math.random() - 0.5) * 34;
+      points[i + 1] = Math.random() * 19;
+      points[i + 2] = 12 - Math.random() * 100;
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(points, 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.PointsMaterial({ color: 0xff90cc, size: 0.44, map: glow, depthWrite: false, toneMapped: false });
+    this.petals = new THREE.Points(geo, mat);
+    this.petals.layers.set(1);
+    this.layers[1].group.add(this.petals);
+  }
+
+  addCoast(assets) {
+    this.trees(assets, 2, 0.75, 0.25, 45, 11, 0.54, 6);
+    const group = this.layers[2].group;
+    const ocean = new THREE.PlaneGeometry(1150, 1250);
+    ocean.rotateX(-Math.PI / 2);
+    this.ocean = new THREE.Mesh(ocean, new THREE.MeshStandardMaterial({
+      color: 0x183661, roughness: 0.29, metalness: 0.57,
+      bumpMap: assets.aggregate ?? null, bumpScale: 0.05
+    }));
+    const uv = ocean.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 8, uv.getY(i) * 69);
+    this.ocean.layers.set(1);
+    group.add(this.ocean);
+    const tower = this.fixture(assets, 'Beacon');
+    const beam = new THREE.Mesh(new THREE.ConeGeometry(14, 178, 10, 1, true), unlit(0xffda92));
+    beam.geometry.rotateX(Math.PI / 2).translate(0, 0, -89);
+    beam.material.blending = THREE.AdditiveBlending;
+    beam.material.opacity = 0.084;
+    beam.material.depthWrite = false;
+    beam.position.y = 33.56;
+    const flare = halo(0xffcc78, 32);
+    flare.position.y = 33.56;
+    // Keep palms clear of the lighthouse terrace.
+    const palms = this.layers[2].pools[0];
+    for (const item of palms.items) {
+      const d = Math.hypot(item.x - 73, item.z + 202);
+      if (d < 34) item.w = item.h = item.d = 0.001;
+    }
+    for (let i = 0; i < palms.items.length; i++) this.place(palms, i);
+    // A rock shelf under the lighthouse so it doesn't float on the water plane.
+    const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 7.2, 5.2, 9), unlit(0x1b2438));
+    rock.geometry.rotateY(0.4);
+    const shore = new THREE.Mesh(new THREE.CylinderGeometry(7.6, 9.4, 1.2, 9), unlit(0x2a3349));
+    shore.position.y = 2.9;
+    this.pool(2, [tower, beam, flareProxy(flare)], [{ z: -202, x: 73, y: -6 }]);
+    this.pool(2, [rock, shore], [{ z: -202, x: 73, y: -7.55 }]);
+    // Index from the end and register an updater so the rotating cone keeps
+    // its animating local transform instead of flickering into the camera.
+    this.towerBatches = this.layers[2].pools.at(-1).batches;
+    this.beam = this.towerBatches.at(-2);
+  }
+
+  addForest(assets) {
+    this.trees(assets, 3, 0.5, 0.25, 440, 10, 0.54, 28);
+    // Reuse the imported lamp model, but with a soft aurora-green cone.
+    const group = this.layers[3].group;
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(2.35, 7.4, 16, 1, true), unlit(0x93ffe2));
+    Object.assign(cone.material, { transparent: true, opacity: 0.055, blending: THREE.AdditiveBlending, depthWrite: false });
+    cone.geometry.rotateX(Math.PI).translate(0, -3.7, 0);
+    const items = [];
+    for (let i = 0; i < 7; i++) {
+      items.push({ z: 126 - span * i / 7, x: i % 2 ? 9.63 : -9.63, y: 8.69, h: 1, w: i % 2 ? -1 : 1, d: 1 });
+    }
+    this.pool(3, [cone], items);
+  }
+
+  addCrystals() {
+    const spike = new THREE.CylinderGeometry(0.81, 1, 1, 6);
+    const position = spike.attributes.position;
+    const colors = [];
+    for (let i = 0; i < position.count; i++) {
+      const x = position.getX(i), z = position.getZ(i), top = position.getY(i) > 0;
+      if (top && x === 0 && z === 0) position.setY(i, 0.79);
+      const k = top ? 0.44 + 0.25 * Math.sin(i * 3.2) : 0.025;
+      colors.push(k * (0.84 + x), k * 0.33, 1.72 * k);
+    }
+    spike.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    const material = unlit(0xffffff);
+    material.vertexColors = true;
+    const mesh = new THREE.Mesh(spike, material);
+    mesh.position.y = 0.37;
+    mesh.rotation.z = 0.13;
+    const items = [];
+    for (let i = 0; i < 105; i++) {
+      const width = 1.1 + Math.random() * 2.8;
+      items.push({ x: (i % 2 ? -1 : 1) * (20 + Math.random() * 27), z: 132 - span * i / 105,
+        w: width, h: 7 + Math.random() * 31, d: width, yaw: Math.random() * 6 });
+    }
+    this.pool(4, [mesh], items);
+  }
+
   setBiome(index) {
-    this.targetBiomeIndex = ((index % this.biomeList.length) + this.biomeList.length) % this.biomeList.length;
-    this.transitionProgress = 0.0;
+    this.autoCycleTimer = 0;
+    this.targetBiomeIndex = THREE.MathUtils.euclideanModulo(index, definitions.length);
+    this.transitionProgress = 0;
   }
 
-  nextBiome() {
-    this.setBiome(this.currentBiomeIndex + 1);
-  }
+  nextBiome() { this.setBiome(this.currentBiomeIndex + 1); }
+  getCurrentBiome() { return definitions[this.currentBiomeIndex]; }
 
   applyBiomeInstant(index) {
-    this.currentBiomeIndex = index;
-    this.targetBiomeIndex = index;
-    this.transitionProgress = 1.0;
-
-    const b = this.biomeList[index];
-    if (this.scene.fog) {
-      this.scene.fog.color.setHex(b.fog);
-    }
-    this.scene.background = new THREE.Color(b.fog);
-    if (this.moonMat) {
-      this.moonMat.color.setHex(b.moon);
-    }
-    const skyUniforms = this.scene.userData?.skyDome?.material?.uniforms;
-    if (skyUniforms) {
-      skyUniforms.zenith.value.setHex(b.fog).multiplyScalar(0.44);
-      skyUniforms.midSky.value.setHex(b.fog).lerp(new THREE.Color(b.ambient), 0.32);
-      skyUniforms.horizon.value.setHex(b.fog).lerp(new THREE.Color(b.light), 0.2);
-    }
-
-    this.updateLayerVisibilities(index, index, 1.0);
+    this.currentBiomeIndex = this.targetBiomeIndex = index;
+    this.transitionProgress = 1;
+    this.blend(1);
   }
 
-  updateLayerVisibilities(fromIdx, toIdx, progress) {
-    // Smoothly crossfade opacity or enable scenery groups
-    const groups = [
-      this.cityGroup,
-      this.sakuraGroup,
-      this.coastalGroup,
-      this.pineGroup,
-      this.crystalGroup
-    ];
-
-    groups.forEach((grp, idx) => {
-      if (idx === toIdx) {
-        grp.visible = true;
-      } else if (idx === fromIdx && progress < 1.0) {
-        grp.visible = true;
-      } else {
-        grp.visible = false;
-      }
-    });
-
-    // Petals visible in Sakura biome
-    if (this.fallingPetals) {
-      this.fallingPetals.visible = (toIdx === 1 || fromIdx === 1);
+  blend(t) {
+    const from = definitions[this.currentBiomeIndex];
+    const to = definitions[this.targetBiomeIndex];
+    const sky = this.sky.material.uniforms;
+    this.scene.fog.color.setHex(from.fog).lerp(this.fog.setHex(to.fog), t);
+    sky.tint.value.fromArray(from.tint).lerp(this.tint.fromArray(to.tint), t);
+    for (let i = 0; i < this.layers.length; i++) {
+      const layer = this.layers[i];
+      const opacity = (i === this.currentBiomeIndex ? 1 - t : 0) + (i === this.targetBiomeIndex ? t : 0);
+      layer.group.visible = opacity > 0;
+      if (i === 0) sky.rural.value = 1 - opacity;
+      if (i === 3) sky.aurora.value = opacity;
+      if (i === 4) sky.cosmic.value = opacity;
+      for (const [mat, base] of layer.materials) mat.opacity = base * opacity;
+      // Spans with their own luminaires must not carry the city's streetlights.
+      if (this.roadSystem.setLampsActive) this.roadSystem.setLampsActive(i, opacity > 0.001);
     }
   }
 
-  update(delta, playerZ) {
-    const time = performance.now() * 0.001;
-
-    // 1. Auto scenery cycling
-    if (this.autoCycleEnabled) {
-      this.autoCycleTimer += delta;
-      if (this.autoCycleTimer >= this.autoCycleTime) {
-        this.autoCycleTimer = 0;
-        this.nextBiome();
-      }
+  update(dt, playerZ) {
+    const dz = (this.lastZ ?? playerZ) - playerZ;
+    this.lastZ = playerZ;
+    this.time += dt;
+    this.sky.material.uniforms.time.value = this.time;
+    if (this.autoCycleEnabled && (this.autoCycleTimer += dt) >= this.autoCycleTime) this.nextBiome();
+    if (this.transitionProgress < 1) {
+      this.transitionProgress = Math.min(1, this.transitionProgress + dt / 2.4);
+      this.blend(THREE.MathUtils.smoothstep(this.transitionProgress, 0, 1));
+      if (this.transitionProgress === 1) this.currentBiomeIndex = this.targetBiomeIndex;
     }
-
-    // 2. Biome transition blend
-    if (this.transitionProgress < 1.0) {
-      this.transitionProgress = Math.min(1.0, this.transitionProgress + delta * this.transitionSpeed);
-
-      const fromB = this.biomeList[this.currentBiomeIndex];
-      const toB = this.biomeList[this.targetBiomeIndex];
-
-      this.tempColor1.setHex(fromB.fog);
-      this.tempColor2.setHex(toB.fog);
-      this.blendedFogColor.copy(this.tempColor1).lerp(this.tempColor2, this.transitionProgress);
-
-      if (this.scene.fog) this.scene.fog.color.copy(this.blendedFogColor);
-      if (this.scene.background) this.scene.background.copy(this.blendedFogColor);
-      const skyUniforms = this.scene.userData?.skyDome?.material?.uniforms;
-      if (skyUniforms) {
-        skyUniforms.zenith.value.copy(this.blendedFogColor).multiplyScalar(0.44);
-        skyUniforms.midSky.value.copy(this.blendedFogColor).lerp(this.tempColor2.setHex(toB.ambient), 0.32);
-        skyUniforms.horizon.value.copy(this.blendedFogColor).lerp(this.tempColor1.setHex(toB.light), 0.2);
-      }
-
-      this.tempColor1.setHex(fromB.moon);
-      this.tempColor2.setHex(toB.moon);
-      if (this.moonMat) this.moonMat.color.copy(this.tempColor1).lerp(this.tempColor2, this.transitionProgress);
-
-      this.updateLayerVisibilities(this.currentBiomeIndex, this.targetBiomeIndex, this.transitionProgress);
-
-      if (this.transitionProgress >= 1.0) {
-        this.currentBiomeIndex = this.targetBiomeIndex;
-      }
-    }
-
-    // 3. Keep Sky Dome & Moon centered with player
-    this.skyGroup.position.z = playerZ;
-    this.skyGroup.position.x = this.roadSystem.getRoadCenterX(playerZ) * 0.3;
-
-    // 4. Lighthouse rotating beam
-    if (this.lighthouseBeam && this.coastalGroup.visible) {
-      this.lighthouseBeam.rotation.y = time * 0.6;
-    }
-
-    // 5. Aurora ribbons wave
-    if (this.pineGroup.visible && this.auroraRibbons.length > 0) {
-      this.auroraRibbons.forEach((rib, idx) => {
-        rib.rotation.z = Math.sin(time * 0.4 + idx) * 0.05;
-        rib.position.y = 140 + idx * 20 + Math.sin(time * 0.8 + idx) * 5;
-      });
-    }
-
-    // 6. Falling Sakura Petals
-    if (this.fallingPetals && this.fallingPetals.visible) {
-      const pos = this.fallingPetals.geometry.attributes.position.array;
-      const vel = this.fallingPetals.userData.velocities;
-      const count = this.fallingPetals.userData.count;
-      const centerX = this.roadSystem.getRoadCenterX(playerZ);
-
-      for (let i = 0; i < count; i++) {
-        pos[i * 3 + 1] += vel[i].y * delta * 5.0; // fall down
-        pos[i * 3] += Math.sin(time * 2.0 + i) * 0.12;
-
-        // Reset petal if fallen below road or behind player
-        if (pos[i * 3 + 1] < 0 || pos[i * 3 + 2] - playerZ > 20) {
-          pos[i * 3 + 1] = 22 + Math.random() * 10;
-          pos[i * 3 + 2] = playerZ - 30 - Math.random() * 150;
-          pos[i * 3] = centerX + (Math.random() - 0.5) * 50;
+    for (const layer of this.layers) {
+      if (!layer.group.visible) continue;
+      for (const pool of layer.pools) {
+        for (let i = 0; i < pool.items.length; i++) {
+          const item = pool.items[i];
+          const passed = item.z - playerZ - 145;
+          if (passed <= 0) continue;
+          item.z -= Math.ceil(passed / span) * span;
+          this.place(pool, i);
         }
       }
-      this.fallingPetals.geometry.attributes.position.needsUpdate = true;
     }
-
-    // 7. Scenery Props Infinite Recycling (Pool recycle ahead of car)
-    const recycleList = [
-      { list: this.cityBuildings, spacing: 35, spread: 35 },
-      { list: this.sakuraTrees, spacing: 32, spread: 20 },
-      { list: this.palmTrees, spacing: 38, spread: 8 },
-      { list: this.pineTrees, spacing: 30, spread: 30 },
-      { list: this.crystalClusters, spacing: 38, spread: 25 },
-      { list: this.toriiGates, spacing: 260, spread: 0 }
-    ];
-
-    recycleList.forEach(category => {
-      const items = category.list;
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i];
-        if (item.userData.baseZ - playerZ > 80) {
-          // Find lowest Z in this category
-          let minZ = 0;
-          for (let j = 0; j < items.length; j++) {
-            if (items[j].userData.baseZ < minZ) {
-              minZ = items[j].userData.baseZ;
-            }
-          }
-          item.userData.baseZ = minZ - category.spacing;
-          const offsetDist = item.userData.offsetDist || 0;
-          const side = item.userData.side || 1;
-          this.positionSceneryObject(item, item.userData.baseZ, offsetDist * side);
-        }
+    const x = this.roadSystem.getRoadCenterX(playerZ);
+    const y = this.roadSystem.getRoadCenterY(playerZ);
+    if (this.layers[2].group.visible) {
+      this.ocean.position.set(0, y - 7.5, Math.round(playerZ / 625) * 625);
+      this.place(this.layers[2].pools.at(-1), 0);
+    }
+    if (this.layers[1].group.visible) {
+      this.petals.position.set(x, y, playerZ);
+      const pos = this.petals.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        pos.setXYZ(i, pos.getX(i) + Math.sin(this.time * 1.8 + i) * dt * 2.5,
+          (pos.getY(i) - dt * 2.2 + 19) % 19, (pos.getZ(i) + 88 + dz) % 100 - 88);
       }
-    });
+      pos.needsUpdate = true;
+    }
   }
+}
 
-  getCurrentBiome() {
-    return this.biomeList[this.currentBiomeIndex];
-  }
+function flareProxy(sprite) {
+  const mesh = plane(sprite.scale.x, sprite.scale.y, unlit(sprite.material.color, glow), 0, sprite.position.y, 0);
+  mesh.material.blending = THREE.AdditiveBlending;
+  mesh.material.depthWrite = false;
+  return mesh;
 }

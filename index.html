@@ -4,9 +4,10 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
     <meta name="theme-color" content="#0a0b10" />
-    <meta name="description" content="Synthrace - An aesthetic, lag-free online lo-fi highway cruising experience with freely available chill beats, flying celestial animals, and changing sceneries." />
+    <meta name="description" content="Synthrace - Drive a silver coupe through neon city streets and moonlit landscapes with a lo-fi playlist, changing weather, and hands-free auto cruise." />
     <title>Synthrace · Lo-Fi Highway Cruise</title>
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚗</text></svg>" />
+    <link rel="icon" type="image/svg+xml" href="/src/assets/mark.svg" />
+    <link rel="preload" as="image" href="/src/assets/midnight.webp" />
 
     <!-- Inline boot screen styles: self-contained so the splash renders even if the CSS bundle fails -->
     <style>
@@ -17,8 +18,8 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        background: radial-gradient(ellipse at center, #131226 0%, #0a0b10 70%);
-        color: #c4b5fd;
+        background: #040819;
+        color: #d6dcee;
         font-family: 'Courier New', ui-monospace, monospace;
         text-align: center;
         transition: opacity 0.6s ease;
@@ -31,8 +32,8 @@
         font-size: 1.4rem;
         letter-spacing: 0.5em;
         margin-bottom: 1rem;
-        color: #e9d5ff;
-        text-shadow: 0 0 18px rgba(168, 85, 247, 0.8);
+        color: #fff;
+        font: italic 800 1.4rem system-ui, sans-serif;
       }
       .boot-status {
         font-size: 0.85rem;
@@ -81,8 +82,8 @@
   <body>
     <div id="boot-screen">
       <div class="boot-inner">
-        <div class="boot-logo">✦ SYNTHRACE ✦</div>
-        <div class="boot-status" id="boot-status">warming up the midnight highway…</div>
+        <div class="boot-logo">SYNTHRACE</div>
+        <div class="boot-status" id="boot-status">Loading the highway…</div>
       </div>
     </div>
     <noscript>

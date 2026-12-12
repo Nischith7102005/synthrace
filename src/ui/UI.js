@@ -1,539 +1,290 @@
-// UI.js - Lofi Cassette Tape Player, Audio Visualizer, Minimalist HUD, Pause & Settings Modal, Mobile Controls
+import { icon } from './icons.js';
+import { vehicleNames } from '../entities/Car.js';
+import { layout, weatherNames } from './layout.js';
+import cover from '../assets/coastal-road.webp';
+import city from '../assets/city.webp';
+import fuji from '../assets/fuji.webp';
+import midnight from '../assets/midnight.webp';
+
+const byId = id => document.getElementById(id);
+const covers = { 'coastal-road': cover, nightvision: city, 'this-is-easy': midnight, 'peaceful-retreat': fuji,
+  'new-beginnings': cover, 'bonsai-tree': fuji, 'the-extra-mile': midnight, 'generative-fm': city };
+
+function setButton(id, glyph, label) {
+  const button = byId(id);
+  button.innerHTML = icon(glyph);
+  button.title = label;
+  button.setAttribute('aria-label', label);
+}
 
 export class UI {
   constructor(game) {
     this.game = game;
-    this.soundManager = game.soundManager;
     this.car = game.car;
+    this.sound = game.soundManager;
     this.biomes = game.biomes;
-    this.cameraController = game.cameraController;
-    this.weather = game.weather;
-
-    this.isPaused = false;
+    this.hasStarted = this.isPaused = this.useMph = false;
     this.hudTick = 0;
-    this.useMph = false;
-    this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
-
-    this.initDOM();
-    this.bindEvents();
-    this.setupVisualizer();
+    this.root = document.createElement('div');
+    this.root.className = 'game-ui';
+    this.root.innerHTML = layout(this.biomes.biomeList);
+    document.body.appendChild(this.root);
+    this.startScreen = this.root.querySelector('.start-screen');
+    this.dialog = this.root.querySelector('dialog');
+    this.toast = this.root.querySelector('.toast-container');
+    this.revs = this.root.querySelector('.revs i');
+    this.bars = [...byId('tape-viz').children];
+    this.buildVehicles();
+    const stored = Number(localStorage.getItem('synthrace.vehicle'));
+    if (stored > 0 && stored < vehicleNames.length) this.car.setVehicle(stored);
+    this.syncVehicle();
+    this.bindControls();
+    this.bindSettings();
+    this.bindAudio();
+    this.bindTouch();
   }
 
-  initDOM() {
-    // 1. CRT / Scanline Overlay
-    this.crtOverlay = document.createElement('div');
-    this.crtOverlay.className = 'crt-overlay';
-    document.body.appendChild(this.crtOverlay);
-
-    // 2. Start / Click to Cruise Screen (handles browser audio unlock)
-    this.startScreen = document.createElement('div');
-    this.startScreen.className = 'start-screen';
-    this.startScreen.innerHTML = `
-      <div class="start-card" role="dialog" aria-modal="true" aria-labelledby="start-heading">
-        <div class="start-eyebrow"><span class="eyebrow-mark">✳</span> SYNTHRACE <span class="eyebrow-divider"></span> NIGHT DRIVE NO. 01</div>
-        <div class="start-copy">
-          <p class="lofi-badge"><span class="live-dot"></span> YOUR PRIVATE NIGHT RADIO</p>
-          <h1 class="start-title" id="start-heading">Take the<br><em>long way</em><span class="title-period">.</span></h1>
-          <p class="start-subtitle">A quiet road, a softer soundtrack, and nowhere else you need to be.</p>
-          <div class="start-features">
-            <span><b>01</b> Endless highway</span>
-            <span><b>02</b> Handpicked lo-fi</span>
-            <span><b>03</b> Just you & the night</span>
-          </div>
-          <button class="start-button" id="start-btn" aria-label="Start your night drive">
-            <span class="start-btn-icon" aria-hidden="true">↗</span> Begin the drive
-          </button>
-          <p class="start-hint"><kbd>SPACE</kbd> or <kbd>ENTER</kbd> <span>·</span> best enjoyed with headphones</p>
-        </div>
-        <div class="start-art" aria-hidden="true">
-          <div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div>
-          <div class="art-moon"></div><div class="art-horizon"></div>
-          <div class="art-road"><i></i><i></i><i></i></div>
-          <div class="art-caption"><span>35° 41′ 22″ N</span><span>AFTER HOURS</span></div>
-        </div>
-        <div class="start-footer"><span>NO DESTINATION REQUIRED</span><span>EST. AFTER DARK <b>✦</b></span></div>
-      </div>
-    `;
-    document.body.appendChild(this.startScreen);
-
-    // 3. Top-Left Minimalist HUD (Speed, Distance, Biome tag)
-    this.hud = document.createElement('div');
-    this.hud.className = 'hud-container';
-    this.hud.innerHTML = `
-      <div class="hud-item speed-meter">
-        <span class="speed-num" id="hud-speed">0</span>
-        <span class="speed-unit" id="hud-unit">KM/H</span>
-      </div>
-      <div class="hud-item distance-badge">
-        <span class="dist-icon">🛣️</span>
-        <span id="hud-dist">0.0 km</span>
-      </div>
-      <div class="hud-item biome-badge" id="hud-biome-badge">
-        <span id="hud-biome-icon">🏙️</span>
-        <span id="hud-biome-text">Neo-Tokyo</span>
-      </div>
-    `;
-    document.body.appendChild(this.hud);
-
-    // 4. Top-Right Quick Controls (Auto-Cruise, Camera, Pause)
-    this.quickControls = document.createElement('div');
-    this.quickControls.className = 'quick-controls';
-    this.quickControls.innerHTML = `
-      <button class="icon-btn" id="btn-cruise" title="Toggle Auto-Cruise (Tab)">
-        <span class="icon-label">AUTO CRUISE</span>
-        <span class="badge-status" id="cruise-status">OFF</span>
-      </button>
-      <button class="icon-btn" id="btn-camera" title="Switch Camera (C)">
-        <span>📷 VIEW</span>
-      </button>
-      <button class="icon-btn" id="btn-pause" title="Pause / Settings (Esc / P)">
-        <span>⚙️ PAUSE</span>
-      </button>
-    `;
-    document.body.appendChild(this.quickControls);
-
-    // 5. Bottom Floating Cassette Tape Deck Player
-    this.tapeDeck = document.createElement('div');
-    this.tapeDeck.className = 'tape-deck';
-    this.tapeDeck.innerHTML = `
-      <div class="tape-body">
-        <div class="tape-wheels">
-          <div class="tape-wheel wheel-left" id="wheel-l">
-            <div class="spool"></div>
-          </div>
-          <div class="tape-center-window">
-            <div class="tape-ribbon"></div>
-          </div>
-          <div class="tape-wheel wheel-right" id="wheel-r">
-            <div class="spool"></div>
-          </div>
-        </div>
-        <div class="tape-info">
-          <div class="track-marquee">
-            <span class="track-title" id="tape-title">Coastal Road</span>
-            <span class="track-artist" id="tape-artist">Mellow Fox</span>
-          </div>
-          <div class="tape-visualizer" id="tape-viz"></div>
-        </div>
-        <div class="tape-controls">
-          <button class="tape-btn" id="btn-prev" title="Previous Track">⏮</button>
-          <button class="tape-btn play-btn" id="btn-play" title="Play / Pause">⏸</button>
-          <button class="tape-btn" id="btn-next" title="Next Track">⏭</button>
-          <button class="tape-btn mode-btn" id="btn-mode" title="Toggle Tape Deck / Endless Lo-Fi FM">📻</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(this.tapeDeck);
-
-    // 6. Pause & Settings Modal (Only pause option, volume & aesthetic settings)
-    this.pauseModal = document.createElement('div');
-    this.pauseModal.className = 'pause-modal hidden';
-    this.pauseModal.setAttribute('role', 'dialog');
-    this.pauseModal.setAttribute('aria-hidden', 'true');
-    this.pauseModal.setAttribute('aria-modal', 'true');
-    this.pauseModal.setAttribute('aria-labelledby', 'pause-heading');
-    this.pauseModal.innerHTML = `
-      <div class="pause-card">
-        <div class="pause-header">
-          <h2 id="pause-heading">✦ CRUISING PAUSED ✦</h2>
-          <p>take a breath, chill out, adjust your vibe</p>
-        </div>
-
-        <div class="settings-grid">
-          <!-- Audio Volumes -->
-          <div class="settings-group">
-            <h3>🎧 AUDIO SETTINGS</h3>
-            <div class="slider-row">
-              <label>Master Volume</label>
-              <input type="range" id="vol-master" min="0" max="100" value="80" />
-            </div>
-            <div class="slider-row">
-              <label>Music Volume</label>
-              <input type="range" id="vol-music" min="0" max="100" value="85" />
-            </div>
-            <div class="slider-row">
-              <label>Rain & Ambience</label>
-              <input type="range" id="vol-ambience" min="0" max="100" value="50" />
-            </div>
-            <div class="slider-row">
-              <label>Engine Sound</label>
-              <input type="range" id="vol-sfx" min="0" max="100" value="60" />
-            </div>
-          </div>
-
-          <!-- Atmosphere & Scenery -->
-          <div class="settings-group">
-            <h3>🌌 SCENERY & BIOMES</h3>
-            <div class="biome-selector">
-              <button class="option-btn active" data-biome="0">🏙️ Neo-Tokyo</button>
-              <button class="option-btn" data-biome="1">🌸 Sakura Night</button>
-              <button class="option-btn" data-biome="2">🌊 Coastal Road</button>
-              <button class="option-btn" data-biome="3">🌲 Pine Aurora</button>
-              <button class="option-btn" data-biome="4">💎 Crystal Canyon</button>
-            </div>
-            <div class="toggle-row" style="margin-top: 10px;">
-              <label>Auto-Cycle Sceneries</label>
-              <input type="checkbox" id="toggle-autocycle" checked />
-            </div>
-          </div>
-
-          <!-- Weather & Visuals -->
-          <div class="settings-group">
-            <h3>🌧️ WEATHER & VIBE</h3>
-            <div class="weather-selector">
-              <button class="option-btn active" data-weather="rain">🌧️ Lofi Rain</button>
-              <button class="option-btn" data-weather="clear">✨ Clear Night</button>
-              <button class="option-btn" data-weather="fireflies">🧚 Fireflies</button>
-            </div>
-            <div class="toggle-row" style="margin-top: 10px;">
-              <label>Cinematic vignette</label>
-              <input type="checkbox" id="toggle-crt" checked />
-            </div>
-            <div class="toggle-row">
-              <label>Speed Unit: MPH</label>
-              <input type="checkbox" id="toggle-mph" />
-            </div>
-          </div>
-
-          <!-- Controls Help -->
-          <div class="settings-group controls-help">
-            <h3>🎮 CONTROLS GUIDE</h3>
-            <div class="help-grid">
-              <div><kbd>W</kbd> / <kbd>↑</kbd> Accelerate</div>
-              <div><kbd>S</kbd> / <kbd>↓</kbd> Brake</div>
-              <div><kbd>A</kbd> <kbd>D</kbd> / <kbd>←</kbd> <kbd>→</kbd> Steer</div>
-              <div><kbd>Tab</kbd> Auto-Cruise</div>
-              <div><kbd>C</kbd> Change Camera</div>
-              <div><kbd>N</kbd> Next Track</div>
-              <div><kbd>Space</kbd> Play/Pause Music</div>
-              <div><kbd>Esc</kbd> / <kbd>P</kbd> Pause Menu</div>
-            </div>
-          </div>
-        </div>
-
-        <div class="pause-actions">
-          <button class="resume-btn" id="btn-resume">RESUME CRUISING ▶</button>
-        </div>
-      </div>
-    `;
-    document.body.appendChild(this.pauseModal);
-
-    // 7. Mobile On-Screen Controls
-    this.mobileControls = document.createElement('div');
-    this.mobileControls.className = 'mobile-controls';
-    this.mobileControls.innerHTML = `
-      <div class="mobile-left">
-        <button class="mobile-btn" id="m-left">◀</button>
-        <button class="mobile-btn" id="m-right">▶</button>
-      </div>
-      <div class="mobile-right">
-        <button class="mobile-btn m-brake" id="m-brake">BRAKE</button>
-        <button class="mobile-btn m-gas" id="m-gas">GAS</button>
-      </div>
-    `;
-    document.body.appendChild(this.mobileControls);
-
-    // 8. Notification Toast
-    this.toastContainer = document.createElement('div');
-    this.toastContainer.className = 'toast-container';
-    document.body.appendChild(this.toastContainer);
+  start() {
+    if (this.hasStarted || this.isPaused) return;
+    this.game.clearInput();
+    this.hasStarted = true;
+    this.root.classList.add('driving');
+    this.startScreen.inert = true;
+    this.sound.setDriving(true);
+    if (!this.sound.isPlaying) this.sound.play();
+    this.update(1);
   }
 
-  setupVisualizer() {
-    const container = document.getElementById('tape-viz');
-    if (!container) return;
-    this.vizBars = [];
-    for (let i = 0; i < 16; i++) {
-      const bar = document.createElement('div');
-      bar.className = 'viz-bar';
-      container.appendChild(bar);
-      this.vizBars.push(bar);
-    }
-  }
-
-  bindEvents() {
-    // Start screen click
-    const startBtn = document.getElementById('start-btn');
-    const startHandler = () => {
-      if (this.hasStarted) return;
-      this.hasStarted = true;
-      this.startScreen.classList.add('hidden');
-      this.startScreen.setAttribute('aria-hidden', 'true');
-      this.soundManager.ensureUnlocked();
-      this.soundManager.play();
-      this.showToast('Radio connected · easy does it');
-      window.removeEventListener('keydown', keyStartHandler);
-    };
-
-    const keyStartHandler = (e) => {
-      if ((e.code === 'Space' || e.code === 'Enter') && !e.repeat) {
-        e.preventDefault();
-        startHandler();
+  bindControls() {
+    byId('start-btn').onclick = () => this.start();
+    byId('btn-controls').onclick = () => this.togglePause('controls');
+    byId('btn-settings').onclick = byId('btn-location').onclick = byId('btn-pause').onclick = () => this.togglePause();
+    byId('btn-cruise').onclick = () => this.toggleAutoCruise();
+    byId('btn-camera').onclick = () => this.switchCamera();
+    byId('btn-full').hidden = !document.fullscreenEnabled;
+    byId('btn-full').onclick = async () => {
+      try {
+        if (document.fullscreenElement) await document.exitFullscreen();
+        else await document.documentElement.requestFullscreen();
+      } catch {
+        this.showToast('Fullscreen is not available in this window');
       }
     };
-
-    startBtn.addEventListener('click', startHandler);
-    window.addEventListener('keydown', keyStartHandler);
-
-    // Quick controls
-    const btnCruise = document.getElementById('btn-cruise');
-    btnCruise.addEventListener('click', () => {
-      this.toggleAutoCruise();
+    document.addEventListener('fullscreenchange', () => {
+      if (document.fullscreenElement) setButton('btn-full', 'shrink', 'Exit fullscreen');
+      else setButton('btn-full', 'fullscreen', 'Fullscreen');
     });
-
-    const btnCamera = document.getElementById('btn-camera');
-    btnCamera.addEventListener('click', () => {
-      const mode = this.cameraController.toggleMode();
-      this.showToast(`📷 Camera: ${mode.toUpperCase()} VIEW`);
-    });
-
-    const btnPause = document.getElementById('btn-pause');
-    btnPause.addEventListener('click', () => {
-      this.togglePause();
-    });
-
-    const btnResume = document.getElementById('btn-resume');
-    btnResume.addEventListener('click', () => {
-      this.togglePause();
-    });
-
-    // Tape deck buttons
-    const btnPlay = document.getElementById('btn-play');
-    btnPlay.addEventListener('click', () => {
-      this.soundManager.togglePlay();
-    });
-
-    const btnNext = document.getElementById('btn-next');
-    btnNext.addEventListener('click', () => {
-      this.soundManager.nextTrack(true);
-    });
-
-    const btnPrev = document.getElementById('btn-prev');
-    btnPrev.addEventListener('click', () => {
-      this.soundManager.prevTrack(true);
-    });
-
-    const btnMode = document.getElementById('btn-mode');
-    btnMode.addEventListener('click', () => {
-      if (this.soundManager.mode === 'playlist') {
-        this.soundManager.startGenerativeLoFi();
-        this.showToast('📻 Switched to Endless Lo-Fi Generative FM');
-      } else {
-        this.soundManager.mode = 'playlist';
-        this.soundManager.stopGenerativeLoFi();
-        this.soundManager.loadTrack(this.soundManager.currentIndex, true);
-        this.showToast('📼 Switched to Curated Cassette Tape Deck');
+    window.addEventListener('keydown', e => {
+      if (e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (this.isPaused) {
+        if (e.code === 'KeyP' || e.code === 'Escape') {
+          e.preventDefault();
+          this.togglePause();
+        }
+        return;
       }
-    });
-
-    // Volume Sliders
-    document.getElementById('vol-master').addEventListener('input', (e) => {
-      this.soundManager.setMasterVolume(e.target.value / 100);
-    });
-    document.getElementById('vol-music').addEventListener('input', (e) => {
-      this.soundManager.setMusicVolume(e.target.value / 100);
-    });
-    document.getElementById('vol-ambience').addEventListener('input', (e) => {
-      this.soundManager.setAmbienceVolume(e.target.value / 100);
-    });
-    document.getElementById('vol-sfx').addEventListener('input', (e) => {
-      this.soundManager.setSfxVolume(e.target.value / 100);
-    });
-
-    // Biome Selector Buttons
-    const biomeBtns = document.querySelectorAll('[data-biome]');
-    biomeBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        biomeBtns.forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        const idx = parseInt(btn.dataset.biome, 10);
-        this.biomes.setBiome(idx);
-        this.showToast(`Scenery: ${this.biomes.biomeList[idx].name}`);
-      });
-    });
-
-    // Weather Selector Buttons
-    const weatherBtns = document.querySelectorAll('[data-weather]');
-    weatherBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        weatherBtns.forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        const mode = btn.dataset.weather;
-        this.weather.setMode(mode);
-        this.showToast(`Atmosphere: ${mode.toUpperCase()}`);
-      });
-    });
-
-    // Toggle Checkboxes
-    document.getElementById('toggle-autocycle').addEventListener('change', (e) => {
-      this.biomes.autoCycleEnabled = e.target.checked;
-    });
-
-    document.getElementById('toggle-crt').addEventListener('change', (e) => {
-      this.crtOverlay.style.display = e.target.checked ? 'block' : 'none';
-    });
-
-    document.getElementById('toggle-mph').addEventListener('change', (e) => {
-      this.useMph = e.target.checked;
-      document.getElementById('hud-unit').textContent = this.useMph ? 'MPH' : 'KM/H';
-    });
-
-    // Sound Manager Callbacks
-    this.soundManager.onTrackChange = (track) => {
-      const titleEl = document.getElementById('tape-title');
-      const artistEl = document.getElementById('tape-artist');
-      if (titleEl) titleEl.textContent = track.title;
-      if (artistEl) artistEl.textContent = track.artist;
-      this.showToast(`🎵 Now Playing: ${track.title} · ${track.artist}`);
-    };
-
-    this.soundManager.onPlayStateChange = (playing) => {
-      const btn = document.getElementById('btn-play');
-      const wheelL = document.getElementById('wheel-l');
-      const wheelR = document.getElementById('wheel-r');
-      if (btn) btn.textContent = playing ? '⏸' : '▶';
-      if (wheelL) wheelL.classList.toggle('spinning', playing);
-      if (wheelR) wheelR.classList.toggle('spinning', playing);
-    };
-
-    // Soft Respawn callback from Car
-    this.car.onSoftRespawn = () => {
-      const quotes = [
-        '✦ take it easy... no rush',
-        '✦ smoothly gliding back into lane',
-        '✦ infinite road ahead... breathe in',
-        '✦ just cruising... chill vibes only'
-      ];
-      this.showToast(quotes[Math.floor(Math.random() * quotes.length)]);
-    };
-
-    // Keyboard Shortcuts
-    window.addEventListener('keydown', (e) => {
-      if (e.repeat || e.target.matches('input, textarea, select, [contenteditable="true"]')) return;
-      if (e.code === 'KeyP' || e.code === 'Escape') {
-        this.togglePause();
-      } else if (e.code === 'Tab') {
+      if (e.code === 'KeyN') this.sound.nextTrack();
+      if (!this.hasStarted) {
+        if ((e.code === 'Space' || e.code === 'Enter') && !e.target.closest('button')) {
+          e.preventDefault();
+          this.start();
+        }
+        return;
+      }
+      if (e.code === 'KeyP' || e.code === 'Escape') this.togglePause();
+      if (e.code === 'Tab') {
         e.preventDefault();
         this.toggleAutoCruise();
-      } else if (e.code === 'KeyC') {
-        const mode = this.cameraController.toggleMode();
-        this.showToast(`Camera · ${mode.toLowerCase()}`);
-      } else if (e.code === 'KeyN') {
-        this.soundManager.nextTrack(true);
       }
+      if (e.code === 'KeyC') this.switchCamera();
+      if (e.code === 'KeyV') this.chooseVehicle((this.car.vehicleIndex + 1) % vehicleNames.length);
     });
-
-    // Mobile Virtual Touch Controls
-    this.setupTouchControls();
+    this.car.onSoftRespawn = () => this.showToast('Returning to lane');
   }
 
-  setupTouchControls() {
-    const bindTouch = (id, prop) => {
-      const btn = document.getElementById(id);
-      if (!btn) return;
-      const release = () => {
-        this.game.input[prop] = false;
-        btn.classList.remove('is-pressed');
-      };
-      btn.addEventListener('pointerdown', (e) => {
-        e.preventDefault();
-        btn.setPointerCapture?.(e.pointerId);
-        this.game.input[prop] = true;
-        btn.classList.add('is-pressed');
-      });
-      btn.addEventListener('pointerup', release);
-      btn.addEventListener('pointercancel', release);
-      btn.addEventListener('lostpointercapture', release);
-      window.addEventListener('blur', release);
-    };
+  buildVehicles() {
+    const list = byId('vehicle-options');
+    this.vehicleButtons = vehicleNames.map((name, index) => {
+      const button = document.createElement('button');
+      button.textContent = name;
+      button.onclick = () => this.chooseVehicle(index);
+      list.appendChild(button);
+      return button;
+    });
+    this.syncVehicle();
+  }
 
-    bindTouch('m-gas', 'forward');
-    bindTouch('m-brake', 'backward');
-    bindTouch('m-left', 'left');
-    bindTouch('m-right', 'right');
+  syncVehicle() {
+    if (!this.vehicleButtons) return;
+    const current = this.car.vehicleIndex;
+    this.vehicleButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(index === current)));
+  }
+
+  chooseVehicle(index) {
+    if (index === this.car.vehicleIndex) return;
+    this.car.setVehicle(index);
+    try { localStorage.setItem('synthrace.vehicle', String(index)); } catch { /* private mode */ }
+    this.syncVehicle();
+    this.showToast(vehicleNames[index]);
   }
 
   toggleAutoCruise() {
-    this.car.autoCruise = !this.car.autoCruise;
-    const statusEl = document.getElementById('cruise-status');
-    const btn = document.getElementById('btn-cruise');
-
-    if (this.car.autoCruise) {
-      statusEl.textContent = 'ON';
-      btn.classList.add('active');
-      this.showToast('🚀 Auto-Cruise Active · Sit back and relax');
-    } else {
-      statusEl.textContent = 'OFF';
-      btn.classList.remove('active');
-      this.showToast('Manual Driving Resumed');
-    }
+    this.car.setCruise(!this.car.autoCruise);
+    const active = this.car.autoCruise;
+    byId('cruise-status').textContent = active ? 'On' : 'Off';
+    byId('btn-cruise').setAttribute('aria-pressed', String(active));
+    this.showToast(active ? 'Auto cruise on' : 'Manual driving');
   }
 
-  togglePause() {
+  switchCamera() {
+    const mode = this.game.cameraController.toggleMode();
+    this.showToast({ chase: 'Chase camera', hood: 'Hood camera', drone: 'Drone camera' }[mode]);
+  }
+
+  selectSection(name) {
+    for (const button of this.dialog.querySelectorAll('[data-section]')) {
+      const active = button.dataset.section === name;
+      button.setAttribute('aria-pressed', String(active));
+      byId('panel-' + button.dataset.section).hidden = !active;
+    }
+    byId('pause-heading').textContent = this.hasStarted ? 'Drive paused' : name === 'controls' ? 'Controls' : 'Settings';
+  }
+
+  togglePause(section = 'drive') {
+    this.game.clearInput();
     this.isPaused = !this.isPaused;
-    this.pauseModal.classList.toggle('hidden', !this.isPaused);
-    this.pauseModal.setAttribute('aria-hidden', String(!this.isPaused));
-
+    this.sound.setDriving(this.hasStarted && !this.isPaused);
     if (this.isPaused) {
-      this.showToast('Cruising Paused');
+      this.selectSection(section);
+      byId('btn-resume').textContent = this.hasStarted ? 'Resume drive' : 'Done';
+      byId('biome').value = String(this.biomes.targetBiomeIndex);
+      this.dialog.showModal();
+      byId('btn-resume').focus({ preventScroll: true });
+    } else {
+      this.dialog.close();
     }
   }
 
-  showToast(msg) {
-    const toast = document.createElement('div');
-    toast.className = 'lofi-toast';
-    toast.textContent = msg;
-    this.toastContainer.appendChild(toast);
-
-    setTimeout(() => {
-      toast.classList.add('fade-out');
-      setTimeout(() => toast.remove(), 400);
-    }, 2800);
+  bindSettings() {
+    byId('btn-close').onclick = byId('btn-resume').onclick = () => this.togglePause();
+    this.dialog.addEventListener('cancel', e => { e.preventDefault(); this.togglePause(); });
+    this.dialog.addEventListener('click', event => {
+      if (event.target !== this.dialog) return;
+      const bounds = this.dialog.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right ||
+          event.clientY < bounds.top || event.clientY > bounds.bottom) this.togglePause();
+    });
+    for (const btn of this.dialog.querySelectorAll('[data-section]')) {
+      btn.onclick = () => this.selectSection(btn.dataset.section);
+    }
+    byId('biome').onchange = event => {
+      const index = Number(event.target.value);
+      if (this.hasStarted) this.biomes.setBiome(index);
+      else this.biomes.applyBiomeInstant(index);
+      this.updateLocation();
+    };
+    byId('weather').onchange = event => {
+      const mode = event.target.value;
+      this.game.weather.setMode(mode);
+      this.sound.setRain(mode === 'rain');
+      byId('conditions').innerHTML = icon(mode) + weatherNames[mode];
+    };
+    byId('quality').onchange = event => this.game.resolution.setMode(event.target.value);
+    byId('toggle-autocycle').onchange = event => this.biomes.autoCycleEnabled = event.target.checked;
+    byId('toggle-spirits').onchange = event => this.game.flyingCreatures.group.visible = event.target.checked;
+    byId('toggle-crt').onchange = event => this.root.querySelector('.crt-overlay').hidden = !event.target.checked;
+    byId('toggle-mph').onchange = event => {
+      this.useMph = event.target.checked;
+      byId('hud-unit').textContent = this.useMph ? 'mph' : 'km/h';
+    };
   }
 
-  update(delta) {
-    // The scene renders every frame; text and spectrum only need a light 15 Hz UI tick.
-    this.hudTick += delta;
+  bindAudio() {
+    const sound = this.sound;
+    byId('btn-play').onclick = () => sound.togglePlay();
+    byId('btn-next').onclick = () => sound.nextTrack();
+    byId('btn-prev').onclick = () => sound.prevTrack();
+    byId('btn-mode').onclick = () => sound.setMode(sound.mode === 'playlist' ? 'generative' : 'playlist');
+    byId('source').onchange = event => sound.setMode(event.target.value);
+    byId('btn-sound').onclick = byId('toggle-mute').onchange = () => {
+      const muted = sound.toggleMute();
+      byId('toggle-mute').checked = muted;
+      setButton('btn-sound', muted ? 'mute' : 'speaker', muted ? 'Unmute' : 'Mute all');
+    };
+    for (const id of ['master', 'music', 'ambience', 'sfx']) {
+      const setter = 'set' + id[0].toUpperCase() + id.slice(1) + 'Volume';
+      byId('vol-' + id).oninput = event => {
+        event.target.nextElementSibling.value = event.target.value;
+        sound[setter](event.target.value / 100);
+      };
+    }
+    sound.onTrackChange = track => {
+      byId('tape-title').textContent = track.title;
+      byId('tape-artist').textContent = track.artist;
+      const album = byId('btn-mode');
+      album.querySelector('img').src = covers[track.id] || cover;
+      album.title = sound.mode === 'playlist' ? 'Switch to Endless FM' : 'Switch to playlist';
+      album.setAttribute('aria-label', album.title);
+      byId('source').value = sound.mode;
+    };
+    sound.onPlayStateChange = playing => {
+      setButton('btn-play', playing ? 'pause' : 'play', playing ? 'Pause music' : 'Play music');
+      this.root.classList.toggle('playing', playing);
+    };
+  }
+
+  bindTouch() {
+    const bindings = { 'm-gas': 'forward', 'm-brake': 'backward', 'm-left': 'left', 'm-right': 'right' };
+    for (const [id, prop] of Object.entries(bindings)) {
+      const btn = byId(id);
+      const release = () => {
+        this.game.input[prop] = false;
+        btn.classList.remove('pressed');
+      };
+      btn.onpointerdown = event => {
+        event.preventDefault();
+        btn.setPointerCapture(event.pointerId);
+        if (this.car.autoCruise) this.toggleAutoCruise();
+        this.game.input[prop] = true;
+        btn.classList.add('pressed');
+      };
+      btn.onpointercancel = btn.onlostpointercapture = btn.onpointerup = release;
+      window.addEventListener('blur', release);
+    }
+  }
+
+  showToast(text) {
+    clearTimeout(this.toastTimer);
+    this.toast.textContent = text;
+    this.toast.classList.add('show');
+    this.toastTimer = setTimeout(() => this.toast.classList.remove('show'), 1500);
+  }
+
+  updateLocation() {
+    const name = this.biomes.biomeList[this.biomes.targetBiomeIndex].name;
+    if (this.location !== name) byId('hud-biome-text').textContent = this.location = name;
+  }
+
+  update(dt) {
+    this.hudTick += dt;
     if (this.hudTick < 1 / 15) return;
     this.hudTick %= 1 / 15;
-
-    // 1. Update Speedometer only when the displayed value changes.
-    const speed = String(this.useMph ? this.car.getSpeedMph() : this.car.getSpeedKmH());
-    const speedEl = document.getElementById('hud-speed');
-    if (speedEl && speedEl.textContent !== speed) speedEl.textContent = speed;
-
-    // 2. Update Distance
-    const distKm = `${(this.car.distanceTraveled / 1000).toFixed(1)} km`;
-    const distEl = document.getElementById('hud-dist');
-    if (distEl && distEl.textContent !== distKm) distEl.textContent = distKm;
-
-    // 3. Update Current Biome Badge
-    const curBiome = this.biomes.getCurrentBiome();
-    const iconEl = document.getElementById('hud-biome-icon');
-    const textEl = document.getElementById('hud-biome-text');
-    if (iconEl && textEl && curBiome) {
-      const icons = {
-        neotokyo: '🏙️',
-        sakura: '🌸',
-        coastal: '🌊',
-        aurora: '🌲',
-        crystal: '💎'
-      };
-      iconEl.textContent = icons[curBiome.id] || '🌌';
-      textEl.textContent = curBiome.name;
-    }
-
-    // 4. Update Audio Visualizer Spectrum Bars
-    if (this.vizBars && this.soundManager.isPlaying) {
-      const freqData = this.soundManager.getVisualizerData();
-      if (freqData) {
-        for (let i = 0; i < this.vizBars.length; i++) {
-          const height = Math.max(3, ((freqData[i] || 0) / 255) * 22);
-          this.vizBars[i].style.height = `${height}px`;
-        }
+    if (this.hasStarted) {
+      const speed = this.useMph ? this.car.getSpeedMph() : this.car.getSpeedKmH();
+      if (speed !== this.speed) {
+        byId('hud-speed').textContent = String(speed).padStart(3, '0');
+        this.revs.style.transform = `scaleX(${this.car.speed / this.car.maxSpeed})`;
+        this.speed = speed;
       }
-    } else if (this.vizBars) {
-      this.vizBars.forEach(bar => { bar.style.height = '3px'; });
+      const distance = (this.car.distanceTraveled / (this.useMph ? 1609.344 : 1000)).toFixed(1) + (this.useMph ? ' mi' : ' km');
+      if (this.distance !== distance) byId('hud-dist').textContent = this.distance = distance;
+      this.updateLocation();
+    }
+    const data = this.sound.getVisualizerData();
+    if (data) {
+      for (let i = 0; i < this.bars.length; i++) {
+        this.bars[i].style.transform = `scaleY(${0.15 + 0.85 * data[i] / 255})`;
+      }
     }
   }
 }

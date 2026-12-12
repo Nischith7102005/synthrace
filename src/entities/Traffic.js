@@ -1,232 +1,152 @@
-// Traffic.js - Ambient Night Cruising Vehicles (Sedans, Vans, Hatchbacks) with Headlights & Taillights
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { fallbackVehicle } from './Car.js';
+import { glow } from '../render/assets.js';
+import { Instances, plane, unlit } from '../world/Instances.js';
+
+const types = ['Saloon', 'Tourer', 'Van'];
+const lengths = [4.56, 4.22, 4.97];
+const colors = [0x83a1d4, 0xa52541, 0xf4f8ff, 0xd8a974, 0x384469, 0xeaf4ff, 0x64818b].map(c => new THREE.Color(c));
 
 export class Traffic {
-  constructor(scene, roadSystem) {
-    this.scene = scene;
+  constructor(scene, roadSystem, assets = {}) {
     this.roadSystem = roadSystem;
-    this.group = new THREE.Group();
-    this.scene.add(this.group);
-
+    this.lanes = roadSystem.lanes;
     this.vehicles = [];
     this.poolSize = 14;
-
-    // Available highway lanes
-    // Center divider at 0; Lanes: Far Left (-8.25), Inner Left (-2.75), Inner Right (+2.75), Far Right (+8.25)
-    this.lanes = [-8.25, -2.75, 2.75, 8.25];
-
-    this.initSharedMaterials();
-    this.initVehiclePool();
-    this.vehicleData = this.vehicles.map(vehicle => vehicle.userData);
-  }
-
-  initSharedMaterials() {
-    this.colors = [
-      0x38515b, // deep petrol
-      0x805752, // muted oxblood
-      0x526b63, // sage
-      0x927958, // warm bronze
-      0x6b6680, // dusk violet
-      0xa5aaa2, // soft pearl
-      0x344251  // slate blue
-    ];
-
-    this.carMaterials = this.colors.map(col =>
-      new THREE.MeshPhysicalMaterial({
-        color: col,
-        roughness: 0.24,
-        metalness: 0.48,
-        clearcoat: 0.72,
-        clearcoatRoughness: 0.2
-      })
-    );
-
-    this.glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x17242c,
-      roughness: 0.16,
-      metalness: 0.55,
-      clearcoat: 0.9
+    this.group = new THREE.Group();
+    scene.add(this.group);
+    const fallback = assets.fleet ? null : fallbackVehicle();
+    this.fleet = types.map(name => {
+      const model = assets.fleet?.getObjectByName(name) ?? fallback;
+      const parts = [];
+      model.traverse(mesh => {
+        if (!mesh.isMesh) return;
+        const instances = new Instances(this.group, mesh, this.poolSize);
+        if (mesh.material.name === 'paint') instances.setColorAt(0, colors[0]);
+        parts.push(instances);
+      });
+      return parts;
     });
+    this.transform = new THREE.Object3D();
+    const tail = unlit(0xff1932, glow);
+    Object.assign(tail, { transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.tails = new Instances(this.group, plane(1, 1, tail, 0, 0, 0), this.poolSize * 2);
+    const shadow = unlit(0x000000, glow);
+    Object.assign(shadow, { transparent: true, depthWrite: false });
+    const contact = plane(7.4, 13.5, shadow, 0, 0.034, 0);
+    contact.rotation.x = -Math.PI / 2;
+    this.shadows = new Instances(this.group, contact, this.poolSize);
+    this.shadows.layers.set(1);
 
-    this.wheelMat = new THREE.MeshStandardMaterial({
-      color: 0x090a0f,
-      roughness: 0.8
-    });
-
-    this.headlightMat = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
-    this.taillightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-    this.turnSignalMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
-  }
-
-  initVehiclePool() {
     for (let i = 0; i < this.poolSize; i++) {
-      const type = i % 3; // 0: Sedan, 1: Delivery Van, 2: Hatchback
-      const v = this.createVehicleMesh(type, i);
-
-      const lane = this.lanes[i % this.lanes.length];
-      const z = - (120 + i * 45 + Math.random() * 20);
-      const speed = 15 + Math.random() * 6; // 54 - 75 km/h gentle cruise
-
-      v.userData = {
-        type,
-        lateralOffset: lane,
-        targetOffset: lane,
-        z,
-        speed,
-        laneTimer: Math.random() * 15,
-        isChangingLane: false,
-        length: type === 1 ? 4.8 : 4.2,
-        width: 2.0
+      const type = i % types.length;
+      const vehicle = new THREE.Object3D();
+      const lane = this.lanes[[1, 3, 0, 2][i % 4]];
+      const speed = 13.5 + Math.random() * 8;
+      vehicle.userData = {
+        type, length: lengths[type], color: colors[i % colors.length], lateralOffset: lane, targetOffset: lane,
+        z: -(26 + i * 27 + Math.random() * 9), speed, desiredSpeed: speed, laneTimer: 5 + 14 * Math.random()
       };
+      this.vehicles.push(vehicle);
+    }
+    this.vehicleData = this.vehicles.map(vehicle => vehicle.userData);
+    this.syncPose(0);
+  }
 
-      this.positionVehicle(v, z, lane);
-      this.group.add(v);
-      this.vehicles.push(v);
+  laneClear(self, lane, z, clearance) {
+    for (const other of this.vehicleData) {
+      if (other === self || Math.abs(other.z - z) > clearance) continue;
+      if (Math.abs(other.lateralOffset - lane) < 2.4 || other.targetOffset === lane) return false;
+    }
+    return true;
+  }
+
+  recycle(vehicle, player, behind) {
+    // Bound both ends of the pool. Even a stopped player sees passing traffic.
+    const start = Math.floor(Math.random() * 4);
+    for (let i = 0; i < 4; i++) {
+      const lane = this.lanes[(start + i) % 4];
+      if (!behind && Math.abs(player.lateralOffset - lane) < 2.6) continue;
+      const z = player.z + (behind ? -390 - Math.random() * 45 : 48);
+      if (!this.laneClear(vehicle, lane, z, 25)) continue;
+      vehicle.z = z;
+      vehicle.lateralOffset = vehicle.targetOffset = lane;
+      vehicle.speed = vehicle.desiredSpeed = 14 + Math.random() * 9;
+      vehicle.laneTimer = 8 + Math.random() * 10;
+      break;
     }
   }
 
-  createVehicleMesh(type, colorIdx) {
-    const vGroup = new THREE.Group();
-    const bodyMat = this.carMaterials[colorIdx % this.carMaterials.length];
-
-    if (type === 1) {
-      // Delivery Van (Iconic Japanese Retro Hauler)
-      const vanBodyGeo = new RoundedBoxGeometry(2.1, 1.8, 4.6, 3, 0.12);
-      vanBodyGeo.translate(0, 1.1, 0);
-      const vanMesh = new THREE.Mesh(vanBodyGeo, bodyMat);
-      vGroup.add(vanMesh);
-
-      // Windshield
-      const winGeo = new THREE.PlaneGeometry(1.8, 0.7);
-      winGeo.rotateY(Math.PI);
-      const win = new THREE.Mesh(winGeo, this.glassMat);
-      win.position.set(0, 1.35, -2.32);
-      vGroup.add(win);
-    } else {
-      // Sedan or Hatchback
-      const lowerGeo = new RoundedBoxGeometry(2.0, 0.5, 4.2, 3, 0.08);
-      lowerGeo.translate(0, 0.45, 0);
-      const lower = new THREE.Mesh(lowerGeo, bodyMat);
-      vGroup.add(lower);
-
-      const cabinLength = (type === 0) ? 2.2 : 2.5;
-      const cabinZ = (type === 0) ? -0.1 : 0.1;
-      const cabinGeo = new RoundedBoxGeometry(1.65, 0.55, cabinLength, 3, 0.1);
-      cabinGeo.translate(0, 0.95, cabinZ);
-      const cabin = new THREE.Mesh(cabinGeo, this.glassMat);
-      vGroup.add(cabin);
+  advance(dt, player) {
+    const cars = this.vehicleData;
+    for (const car of cars) {
+      const dz = car.z - player.z;
+      if (dz > 59 || dz < -465) this.recycle(car, player, dz > 59);
+      car.laneTimer -= dt;
+      if (car.laneTimer <= 0) {
+        car.laneTimer = 10 + Math.random() * 14;
+        const next = this.lanes.indexOf(car.targetOffset) + (Math.random() < 0.5 ? -1 : 1);
+        const lane = this.lanes[next];
+        if (lane !== undefined && Math.abs(dz) > 35 && this.laneClear(car, lane, car.z, 26)) {
+          car.targetOffset = lane;
+        }
+      }
+      // Match the vehicle in front rather than letting two models pass through each other.
+      let target = car.desiredSpeed;
+      for (const lead of cars) {
+        const gap = car.z - lead.z;
+        if (gap <= 0 || gap > 30) continue;
+        if (lead.targetOffset === car.targetOffset || Math.abs(lead.lateralOffset - car.lateralOffset) < 2.2) {
+          target = Math.min(target, lead.speed + (gap - 14) * 0.79);
+        }
+      }
+      if (dz > 4.8 && dz < 32 && Math.abs(player.lateralOffset - car.lateralOffset) < 2.2) {
+        target = Math.min(target, player.speed + (dz - 10) * 0.9);
+      }
+      car.speed += THREE.MathUtils.clamp(Math.max(0, target) - car.speed, -15 * dt, 4 * dt);
+      car.z -= car.speed * dt;
+      car.lateralOffset = THREE.MathUtils.damp(car.lateralOffset, car.targetOffset, 1.35, dt);
+      if (!player.isGhostMode && Math.abs(car.z - player.z) < (car.length + 4.55) * 0.48 &&
+          Math.abs(car.lateralOffset - player.lateralOffset) < 1.84) {
+        player.triggerSoftRespawn(car.lateralOffset);
+      }
     }
-
-    // Headlights
-    const hlGeo = new THREE.BoxGeometry(0.35, 0.16, 0.05);
-    const hlL = new THREE.Mesh(hlGeo, this.headlightMat);
-    hlL.position.set(-0.65, 0.55, -2.15);
-    vGroup.add(hlL);
-
-    const hlR = new THREE.Mesh(hlGeo, this.headlightMat);
-    hlR.position.set(0.65, 0.55, -2.15);
-    vGroup.add(hlR);
-
-    // Taillights
-    const tlGeo = new THREE.BoxGeometry(0.4, 0.16, 0.05);
-    const tlL = new THREE.Mesh(tlGeo, this.taillightMat);
-    tlL.position.set(-0.65, 0.55, 2.15);
-    vGroup.add(tlL);
-
-    const tlR = new THREE.Mesh(tlGeo, this.taillightMat);
-    tlR.position.set(0.65, 0.55, 2.15);
-    vGroup.add(tlR);
-
-    // Wheels
-    const wGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.25, 8);
-    wGeo.rotateZ(Math.PI / 2);
-    const wheelPositions = [
-      [-0.95, 0.35, -1.3],
-      [0.95, 0.35, -1.3],
-      [-0.95, 0.35, 1.3],
-      [0.95, 0.35, 1.3]
-    ];
-    wheelPositions.forEach(p => {
-      const w = new THREE.Mesh(wGeo, this.wheelMat);
-      w.position.set(p[0], p[1], p[2]);
-      vGroup.add(w);
-    });
-
-    return vGroup;
   }
 
-  positionVehicle(v, z, lateralOffset) {
-    const rx = this.roadSystem.getRoadCenterX(z);
-    const ry = this.roadSystem.getRoadCenterY(z);
-    const angle = this.roadSystem.getRoadAngle(z);
-
-    v.position.set(
-      rx + Math.cos(angle) * lateralOffset,
-      ry,
-      z + Math.sin(angle) * lateralOffset
-    );
-    v.rotation.y = angle;
-  }
-
-  update(delta, playerCar) {
-    const playerZ = playerCar.z;
-
-    this.vehicles.forEach(v => {
-      const u = v.userData;
-
-      // 1. Move forward
-      u.z -= u.speed * delta;
-
-      // 2. Gentle lane change AI
-      u.laneTimer += delta;
-      if (u.laneTimer > 18) {
-        u.laneTimer = 0;
-        if (Math.random() > 0.6) {
-          // Pick adjacent lane
-          const currentIdx = this.lanes.indexOf(u.targetOffset);
-          const dir = Math.random() > 0.5 ? 1 : -1;
-          const nextIdx = Math.max(0, Math.min(this.lanes.length - 1, currentIdx + dir));
-          u.targetOffset = this.lanes[nextIdx];
+  syncPose(playerZ) {
+    // Pack only nearby vehicles into the instance buffers. Far cars need just a pair of lights.
+    for (const parts of this.fleet) for (const part of parts) part.count = 0;
+    this.shadows.count = this.tails.count = 0;
+    for (const v of this.vehicles) {
+      const car = v.userData;
+      const distance = Math.abs(playerZ - car.z);
+      this.roadSystem.place(v, car.z, car.lateralOffset, true);
+      v.rotation.y -= (car.targetOffset - car.lateralOffset) * 0.045;
+      if (distance < 155) {
+        for (const part of this.fleet[car.type]) {
+          part.put(part.count, v);
+          if (part.instanceColor) {
+            part.setColorAt(part.count, car.color);
+            part.instanceColor.needsUpdate = true;
+          }
+          part.count++;
         }
+        this.shadows.put(this.shadows.count++, v);
       }
-
-      // Smoothly interpolate lateral position
-      u.lateralOffset += (u.targetOffset - u.lateralOffset) * delta * 1.2;
-
-      // Position along road
-      this.positionVehicle(v, u.z, u.lateralOffset);
-
-      // 3. Collision Detection with Player Car
-      if (!playerCar.isGhostMode) {
-        const dz = Math.abs(u.z - playerZ);
-        const dx = Math.abs(u.lateralOffset - playerCar.lateralOffset);
-
-        // Bounding box overlap test
-        if (dz < 3.8 && dx < 1.8) {
-          // BUMP! Trigger soft respawn
-          playerCar.triggerSoftRespawn(u.lateralOffset);
-        }
+      const t = this.transform;
+      t.rotation.copy(v.rotation);
+      t.scale.setScalar(1.65 + Math.min(10, distance * 0.064));
+      for (let side = -1; side <= 1; side += 2) {
+        t.position.set(side * 0.65, 0.71, car.length * 0.5 + 0.15).applyQuaternion(v.quaternion).add(v.position);
+        this.tails.put(this.tails.count++, t);
       }
-
-      // 4. Recycle vehicle when far behind player or excessively far ahead
-      if (u.z - playerZ > 60) {
-        // Vehicle is behind player, respawn far ahead
-        let minZ = playerZ;
-        this.vehicles.forEach(other => {
-          if (other.userData.z < minZ) minZ = other.userData.z;
-        });
-
-        u.z = Math.min(playerZ - 250, minZ - (40 + Math.random() * 30));
-        u.lateralOffset = this.lanes[Math.floor(Math.random() * this.lanes.length)];
-        u.targetOffset = u.lateralOffset;
-        u.speed = 16 + Math.random() * 7;
-        this.positionVehicle(v, u.z, u.lateralOffset);
-      }
-    });
+    }
   }
 
-  getVehicles() {
-    return this.vehicleData;
+  update(dt, player) {
+    this.advance(dt, player);
+    this.syncPose(player.z);
   }
+
+  getVehicles() { return this.vehicleData; }
 }

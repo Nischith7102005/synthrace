@@ -36,7 +36,7 @@ export class SoundManager {
     this.engineNode = null;
     this.engineGain = null;
     this.isRainActive = true;
-    this.isVinylActive = true;
+    this.driving = false;
 
     // Generative Lo-Fi Synth Engine
     this.synthLoopInterval = null;
@@ -46,7 +46,7 @@ export class SoundManager {
     this.onTrackChange = null;
     this.onPlayStateChange = null;
 
-    this.initPlaylist();
+    this.playlistReady = this.initPlaylist();
   }
 
   async initPlaylist() {
@@ -82,7 +82,7 @@ export class SoundManager {
 
     // Master bus
     this.masterGain = this.audioCtx.createGain();
-    this.masterGain.gain.value = this.masterVolume;
+    this.masterGain.gain.value = this.isMuted ? 0 : this.masterVolume;
     this.masterGain.connect(this.audioCtx.destination);
 
     // Music bus with Analyser
@@ -133,22 +133,16 @@ export class SoundManager {
       console.warn('MediaElementSource error:', e);
     }
 
-    // Auto crossfade when near end of track (5s before ending)
+    // Only the current track can advance the playlist. An outgoing track may
+    // still deliver timeupdate/ended events while the next track is fading in.
+    const active = () => this.isPlaying && this.mode === 'playlist' &&
+      audio === (this.activePlayer === 'A' ? this.playerA : this.playerB).audio;
     audio.addEventListener('timeupdate', () => {
-      if (this.isPlaying && this.mode === 'playlist') {
-        const remaining = audio.duration - audio.currentTime;
-        if (remaining > 0 && remaining < this.crossfadeDuration && !audio._isTransitioning) {
-          audio._isTransitioning = true;
-          this.nextTrack(true);
-        }
-      }
+      const remaining = audio.duration - audio.currentTime;
+      if (active() && remaining > 0 && remaining < this.crossfadeDuration) this.nextTrack(true);
     });
-
     audio.addEventListener('ended', () => {
-      audio._isTransitioning = false;
-      if (this.isPlaying && this.mode === 'playlist') {
-        this.nextTrack(false);
-      }
+      if (active()) this.nextTrack(false);
     });
 
     audio.addEventListener('error', (err) => {
@@ -156,7 +150,7 @@ export class SoundManager {
       // If file fails, seamlessly continue or switch to next
     });
 
-    return { audio, mediaNode, gainNode, _isTransitioning: false };
+    return { audio, mediaNode, gainNode };
   }
 
   ensureUnlocked() {
@@ -170,20 +164,29 @@ export class SoundManager {
 
   play() {
     this.ensureUnlocked();
-    this.isPlaying = true;
-
-    if (this.mode === 'playlist') {
-      const currentPlayer = this.activePlayer === 'A' ? this.playerA : this.playerB;
-      if (!currentPlayer.audio.src || currentPlayer.audio.src === '' || currentPlayer.audio.paused) {
-        this.loadTrack(this.currentIndex, false);
-      } else {
-        currentPlayer.audio.play().catch(e => console.log('Autoplay deferred:', e));
-      }
-    } else {
-      this.startGenerativeLoFi();
+    if (!this.audioCtx) {
+      // Headless/blocked audio should not make the title look broken.
+      this.isPlaying = true;
+      this.onPlayStateChange?.(true);
+      return;
     }
+    this.isPlaying = true;
+    if (this.mode === 'generative') {
+      this.startGenerativeLoFi();
+    } else {
+      const player = this.activePlayer === 'A' ? this.playerA : this.playerB;
+      if (!player.audio.src) this.loadTrack(this.currentIndex, false);
+      else player.audio.play().catch(e => console.warn('Playback deferred:', e));
+    }
+    this.onPlayStateChange?.(true);
+  }
 
-    if (this.onPlayStateChange) this.onPlayStateChange(true);
+  setMode(mode) {
+    if (mode === this.mode) return;
+    this.pause();
+    this.mode = mode;
+    if (mode === 'playlist') this.loadTrack(this.currentIndex, false);
+    else this.play();
   }
 
   pause() {
@@ -203,9 +206,18 @@ export class SoundManager {
   }
 
   loadTrack(index, crossfade = true) {
-    if (!this.playlist || this.playlist.length === 0) return;
-
     this.ensureUnlocked();
+    if (!this.audioCtx) return;
+    if (this.mode === 'generative') this.stopGenerativeLoFi();
+    this.mode = 'playlist';
+    if (!this.isPlaying) this.onPlayStateChange?.(true);
+    this.isPlaying = true;
+    if (!this.playlist.length) {
+      this.playlistReady.then(() => {
+        if (this.isPlaying && this.mode === 'playlist') this.loadTrack(index, false);
+      });
+      return;
+    }
     this.currentIndex = ((index % this.playlist.length) + this.playlist.length) % this.playlist.length;
     const track = this.playlist[this.currentIndex];
 
@@ -215,10 +227,10 @@ export class SoundManager {
 
     incoming.audio.src = track.file;
     incoming.audio.currentTime = 0;
-    incoming._isTransitioning = false;
+    clearTimeout(this.crossfadeTimer);
 
     const now = this.audioCtx ? this.audioCtx.currentTime : 0;
-    const fadeTime = crossfade ? this.crossfadeDuration : 0.4;
+    const fadeTime = crossfade && !outgoing.audio.paused ? this.crossfadeDuration : 0.4;
 
     if (this.audioCtx && incoming.gainNode && outgoing.gainNode) {
       // Crossfade using Web Audio gain curves
@@ -230,12 +242,7 @@ export class SoundManager {
       outgoing.gainNode.gain.setValueAtTime(outgoing.gainNode.gain.value || 1.0, now);
       outgoing.gainNode.gain.exponentialRampToValueAtTime(0.001, now + fadeTime);
 
-      setTimeout(() => {
-        if (outgoing.audio && outgoing !== incoming) {
-          outgoing.audio.pause();
-          outgoing._isTransitioning = false;
-        }
-      }, (fadeTime + 0.1) * 1000);
+      this.crossfadeTimer = setTimeout(() => outgoing.audio.pause(), (fadeTime + 0.1) * 1000);
     } else {
       // Fallback HTML5 audio volume ramp
       incoming.audio.volume = 1;
@@ -309,7 +316,7 @@ export class SoundManager {
       filter.Q.value = 0.8;
 
       const rainGain = this.audioCtx.createGain();
-      rainGain.gain.value = 0.25;
+      rainGain.gain.value = this.isRainActive ? 0.25 : 0;
 
       noise.connect(filter);
       filter.connect(rainGain);
@@ -381,12 +388,12 @@ export class SoundManager {
       filter.Q.value = 3;
 
       const engineGain = this.audioCtx.createGain();
-      engineGain.gain.value = 0.12;
+      engineGain.gain.value = 0;
 
       osc1.connect(filter);
       osc2.connect(filter);
       filter.connect(engineGain);
-      engineGain.connect(this.masterGain);
+      engineGain.connect(this.sfxGain);
 
       osc1.start(0);
       osc2.start(0);
@@ -398,8 +405,20 @@ export class SoundManager {
     }
   }
 
-  updateEngineSound(speedKmH, maxSpeed = 160) {
-    if (!this.engineNode || !this.audioCtx) return;
+  setRain(active) {
+    this.isRainActive = active;
+    if (this.rainNode) this.rainNode.gain.gain.setTargetAtTime(active ? 0.25 : 0, this.audioCtx.currentTime, 0.3);
+  }
+
+  setDriving(driving) {
+    this.driving = driving;
+    this.lastEngineSpeed = null;
+    if (!driving && this.engineGain) this.engineGain.gain.setTargetAtTime(0, this.audioCtx.currentTime, 0.1);
+  }
+
+  updateEngineSound(speedKmH) {
+    if (!this.engineNode || !this.driving || speedKmH === this.lastEngineSpeed) return;
+    this.lastEngineSpeed = speedKmH;
 
     const normalized = Math.max(0.1, Math.min(1.4, speedKmH / 100));
     const baseFreq = 38 + normalized * 50;
@@ -410,7 +429,7 @@ export class SoundManager {
     this.engineNode.filter.frequency.setTargetAtTime(180 + normalized * 320, now, 0.15);
 
     if (this.engineGain) {
-      const targetGain = (0.08 + normalized * 0.12) * (this.isMuted ? 0 : this.sfxVolume);
+      const targetGain = 0.08 + normalized * 0.12;
       this.engineGain.gain.setTargetAtTime(targetGain, now, 0.2);
     }
   }
@@ -430,7 +449,7 @@ export class SoundManager {
         osc.frequency.setValueAtTime(freq, now + idx * 0.08);
 
         gain.gain.setValueAtTime(0.001, now + idx * 0.08);
-        gain.gain.exponentialRampToValueAtTime(0.15 * this.sfxVolume, now + idx * 0.08 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.15, now + idx * 0.08 + 0.04);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.08 + 1.2);
 
         osc.connect(gain);
@@ -513,8 +532,8 @@ export class SoundManager {
     if (this.onTrackChange) {
       this.onTrackChange({
         id: 'generative-fm',
-        title: 'Endless Lo-Fi FM',
-        artist: 'Generative Ambient Engine',
+        title: 'Endless FM',
+        artist: 'Synthrace Radio',
         vibe: 'Infinite Stars'
       }, -1);
     }

@@ -1,144 +1,92 @@
-// Weather.js - Particle Systems for Rain, Sakura Petals, and Bioluminescent Fireflies
 import * as THREE from 'three';
+import { glow } from '../render/assets.js';
 
+// Positions stay on the GPU. Falling streaks are wrapped in a volume around the
+// car, but travel in world space instead of following the camera like a curtain.
 export class Weather {
   constructor(scene) {
-    this.scene = scene;
     this.group = new THREE.Group();
-    this.scene.add(this.group);
-
-    this.currentMode = 'rain'; // 'rain', 'clear', 'sakura', 'fireflies'
-
-    this.initRain();
-    this.initFireflies();
+    scene.add(this.group);
+    this.time = 0;
+    this.createRain();
+    this.createFireflies();
+    this.setMode('rain');
   }
 
-  initRain() {
-    this.rainCount = 600;
-    const geo = new THREE.BufferGeometry();
-    const positions = new Float32Array(this.rainCount * 6);
-    const velocities = [];
-
-    for (let i = 0; i < this.rainCount; i++) {
-      const x = (Math.random() - 0.5) * 80;
-      const y = Math.random() * 40;
-      const z = (Math.random() - 0.5) * 120;
-      const offset = i * 6;
-      positions[offset] = x;
-      positions[offset + 1] = y;
-      positions[offset + 2] = z;
-      positions[offset + 3] = x - 0.42;
-      positions[offset + 4] = y - 1.7;
-      positions[offset + 5] = z;
-
-      velocities.push({ y: -35 - Math.random() * 20, x: -2 - Math.random() * 2 });
+  createRain() {
+    const count = 1250;
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(count * 6);
+    for (let i = 0; i < count; i++) {
+      const x = Math.random() * 48, y = Math.random() * 23, z = Math.random() * 68;
+      positions.set([x, y, z, x, y, z], i * 6);
     }
-
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-
-    this.rainMat = new THREE.LineBasicMaterial({
-      color: 0xb9d5df,
-      transparent: true,
-      opacity: 0.34,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    this.rainMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      uniforms: { time: { value: 0 }, offset: { value: new THREE.Vector3() }, speed: { value: 0 } },
+      vertexShader: `
+        uniform float time, speed;
+        uniform vec3 offset;
+        varying float alpha;
+        void main() {
+          float tail = float(gl_VertexID % 2);
+          float rate = 22.0 + 9.0 * fract(position.y * 96.7);
+          vec3 p = position - offset + time * vec3(-2.8, -rate, 0.0);
+          p = mod(p, vec3(48.0, 23.0, 68.0)) - vec3(24.0, 0.0, 48.0);
+          p += tail * vec3(-0.062, -0.016 * rate, 0.011 * speed);
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          alpha = (0.035 + tail * 0.135) * smoothstep(1.8, 7.0, -mv.z) * (1.0 - smoothstep(15.0, 48.0, -mv.z));
+          gl_Position = projectionMatrix * mv;
+        }
+      `,
+      fragmentShader: `
+        varying float alpha;
+        void main() { gl_FragColor = vec4(0.66, 0.8, 1.0, alpha); }
+      `
     });
-
-    this.rainPoints = new THREE.LineSegments(geo, this.rainMat);
-    this.rainPoints.userData = { velocities };
+    this.rainPoints = new THREE.LineSegments(geometry, this.rainMat);
+    this.rainPoints.frustumCulled = false;
+    this.rainPoints.layers.set(1);
     this.group.add(this.rainPoints);
   }
 
-  initFireflies() {
-    this.fireflyCount = 120;
-    const geo = new THREE.BufferGeometry();
-    const positions = new Float32Array(this.fireflyCount * 3);
-    const colors = new Float32Array(this.fireflyCount * 3);
-
-    for (let i = 0; i < this.fireflyCount; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 60;
-      positions[i * 3 + 1] = Math.random() * 8 + 0.5;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
-
-      // Glow yellow-green or cyan
-      if (Math.random() > 0.5) {
-        colors[i * 3] = 0.6; colors[i * 3 + 1] = 0.95; colors[i * 3 + 2] = 0.3;
-      } else {
-        colors[i * 3] = 0.2; colors[i * 3 + 1] = 0.85; colors[i * 3 + 2] = 0.95;
-      }
-    }
-
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    this.fireflyHomes = positions.slice();
-    this.fireflyPhases = Float32Array.from({ length: this.fireflyCount }, () => Math.random() * Math.PI * 2);
-
-    this.fireflyMat = new THREE.PointsMaterial({
-      size: 2.2,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.7,
-      blending: THREE.AdditiveBlending
-    });
-
-    this.fireflyPoints = new THREE.Points(geo, this.fireflyMat);
-    this.fireflyPoints.visible = false;
+  createFireflies() {
+    const geometry = new THREE.BufferGeometry();
+    const points = [];
+    for (let i = 0; i < 225; i++) points.push(Math.random() * 45 - 22.5, Math.random() * 10, Math.random() * 110 - 94);
+    this.homes = new Float32Array(points);
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(points, 3).setUsage(THREE.DynamicDrawUsage));
+    this.fireflyPoints = new THREE.Points(geometry, new THREE.PointsMaterial({
+      size: 1.36, color: 0xf5f47c, map: glow, transparent: true,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false
+    }));
     this.group.add(this.fireflyPoints);
   }
 
   setMode(mode) {
     this.currentMode = mode;
-    this.rainPoints.visible = (mode === 'rain');
-    this.fireflyPoints.visible = (mode === 'fireflies');
+    this.rainPoints.visible = mode === 'rain';
+    this.fireflyPoints.visible = mode === 'fireflies';
   }
 
-  update(delta, playerCar) {
-    const pPos = playerCar.group.position;
-    const time = performance.now() * 0.001;
-
-    // Follow player car
-    this.group.position.copy(pPos);
-
-    // Update Rain
+  update(dt, car) {
+    this.time += dt;
+    this.group.position.copy(car.group.position);
     if (this.rainPoints.visible) {
-      const pos = this.rainPoints.geometry.attributes.position.array;
-      const vels = this.rainPoints.userData.velocities;
-
-      for (let i = 0; i < this.rainCount; i++) {
-        const offset = i * 6;
-        const { x, y } = vels[i];
-        pos[offset] += x * delta;
-        pos[offset + 1] += y * delta;
-        pos[offset + 3] += x * delta;
-        pos[offset + 4] += y * delta;
-
-        // Recycle a whole streak together so its length and angle stay consistent.
-        if (pos[offset + 4] < 0) {
-          const startX = (Math.random() - 0.5) * 80;
-          const startY = 35 + Math.random() * 10;
-          const startZ = (Math.random() - 0.5) * 120;
-          pos[offset] = startX;
-          pos[offset + 1] = startY;
-          pos[offset + 2] = startZ;
-          pos[offset + 3] = startX - 0.42;
-          pos[offset + 4] = startY - 1.7;
-          pos[offset + 5] = startZ;
-        }
-      }
-      this.rainPoints.geometry.attributes.position.needsUpdate = true;
+      const uniforms = this.rainMat.uniforms;
+      uniforms.time.value = this.time;
+      uniforms.offset.value.copy(this.group.position);
+      uniforms.speed.value = car.speed;
     }
-
-    // Update Fireflies
     if (this.fireflyPoints.visible) {
-      const pos = this.fireflyPoints.geometry.attributes.position.array;
-      for (let i = 0; i < this.fireflyCount; i++) {
-        const offset = i * 3;
-        const phase = this.fireflyPhases[i];
-        pos[offset] = this.fireflyHomes[offset] + Math.sin(time * 0.38 + phase) * 0.55;
-        pos[offset + 1] = this.fireflyHomes[offset + 1] + Math.cos(time * 0.52 + phase) * 0.34;
-        pos[offset + 2] = this.fireflyHomes[offset + 2] + Math.sin(time * 0.24 + phase) * 0.3;
+      const pos = this.fireflyPoints.geometry.attributes.position;
+      for (let i = 0; i < pos.count; i++) {
+        const t = this.time + i * 1.42;
+        pos.setXYZ(i, this.homes[i * 3] + Math.sin(t * 0.7), this.homes[i * 3 + 1] + Math.cos(t * 0.81) * 0.65,
+          (this.homes[i * 3 + 2] + 94 + car.distanceTraveled) % 110 - 94);
       }
-      this.fireflyPoints.geometry.attributes.position.needsUpdate = true;
+      pos.needsUpdate = true;
     }
   }
 }
