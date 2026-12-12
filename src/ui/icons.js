@@ -19,7 +19,13 @@ const paths = {
   play: '<path fill="currentColor" d="M6 4.2c0-.7.6-.95 1.17-.62l13 7.8q.93.6 0 1.24l-13 7.8C6.6 20.76 6 20.5 6 19.8Z"/>',
   pause: '<path fill="currentColor" d="M6 5h3v14H6zm9 0h3v14h-3z"/>',
   left: '<path stroke-width="2.5" d="m15 5-7 7 7 7"/>',
-  right: '<path stroke-width="2.5" d="m9 5 7 7-7 7"/>'
+  right: '<path stroke-width="2.5" d="m9 5 7 7-7 7"/>',
+  bolt: '<path d="M13 2 4 14h6l-1 8 9-12h-6z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1"/><path d="M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1"/>',
+  flag: '<path d="M5 21V3h2l8 3 4-1v10l-4 1-8-3"/>',
+  users: '<circle cx="9" cy="8" r="3.2"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 5.2a3.2 3.2 0 0 1 0 6M17.5 14.2a6.5 6.5 0 0 1 4 5.8"/>',
+  crown: '<path d="m3 8 4.5 3L12 4l4.5 7L21 8l-2 10H5z"/>',
+  kick: '<path d="M4 12h12m-4-5 5 5-5 5M20 4v16"/>'
 };
 
 export function icon(name) {

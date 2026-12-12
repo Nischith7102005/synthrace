@@ -3,6 +3,7 @@ import mark from '../assets/mark.svg';
 import japanese from '../assets/katakana.svg';
 import art from '../assets/coastal-road.webp';
 import { icon } from './icons.js';
+import { lobbyMarkup } from './lobby.js';
 
 export const weatherNames = { rain: 'Light rain', clear: 'Clear night', fireflies: 'Fireflies' };
 
@@ -76,6 +77,7 @@ export function layout(biomes) {
         <p class="tagline">Lo-fi highway cruise</p>
         <div class="start-actions">
           <button class="action primary" id="start-btn" title="Start drive (Enter)"><span>${icon('play')}Start drive</span></button>
+          <button class="action race-action" id="btn-race" title="Race online with friends"><span>${icon('flag')}Race online</span></button>
           <button class="action" id="btn-controls"><span>${icon('gamepad')}Controls</span></button>
         </div>
       </div>
@@ -116,5 +118,6 @@ export function layout(biomes) {
       <div><button class="pedal" id="m-brake">Brake</button><button class="pedal" id="m-gas">Gas</button></div>
     </div>
     <div class="toast-container" role="status"></div>
+    ${lobbyMarkup()}
     ${settings(biomes)}`;
 }

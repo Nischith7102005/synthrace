@@ -43,6 +43,9 @@ function ribbon(profile, length, material) {
       }
       position.needsUpdate = true;
       geometry.computeBoundingSphere();
+      // Vertices are chunk-local (dz from the chunk's start), so the mesh's own
+      // z places the chunk in the world. Removing this offset detaches the deck
+      // from the chunk that owns it.
       mesh.position.z = start;
     }
   };
