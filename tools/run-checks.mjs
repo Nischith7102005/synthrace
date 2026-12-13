@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 
 const CHECKS = [
   ['boot', 'tools/boot-probe.mjs'],
+  ['assets', 'tools/asset-loading-check.mjs'],
   ['garage', 'tools/garage-check.mjs'],
   ['garage-fit', 'tools/checks/garage-fit2.mjs'],
   ['race-swap', 'tools/checks/race-swap.mjs'],

@@ -7,7 +7,6 @@
     <meta name="description" content="Synthrace - Drive a silver coupe through neon city streets and moonlit landscapes with a lo-fi playlist, changing weather, and hands-free auto cruise." />
     <title>Synthrace · Lo-Fi Highway Cruise</title>
     <link rel="icon" type="image/svg+xml" href="/src/assets/mark.svg" />
-    <link rel="preload" as="image" href="/src/assets/midnight.webp" />
 
     <!-- Inline boot screen styles: self-contained so the splash renders even if the CSS bundle fails -->
     <style>
@@ -62,9 +61,10 @@
           var el = document.getElementById('boot-status');
           if (!el) return;
           el.classList.add('boot-error');
-          el.textContent = '⚠ failed to start the engine\n' + msg + '\n\ntry a hard refresh (Ctrl/Cmd+Shift+R)';
+          el.textContent = '⚠ failed to start the engine\n' + msg + '\n\nReload the page to retry.';
         };
         window.addEventListener('error', function (e) {
+          if (e.target && e.target !== window) return;
           var msg = e && e.message
             ? e.message
             : (e && e.target && (e.target.src || e.target.href)

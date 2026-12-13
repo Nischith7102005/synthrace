@@ -17,9 +17,7 @@ export function vehicleLoader() {
 
 const images = ['aggregate', 'barrier', 'directions', 'plate', 'probe', 'city', 'fuji', 'glass', 'neon'];
 
-export async function loadAssets() {
-  const gltf = vehicleLoader();
-  const loader = new THREE.TextureLoader();
+export async function loadAssets({ gltf = vehicleLoader(), loader = new THREE.TextureLoader() } = {}) {
   const assets = {};
 
   const geometry = Object.entries(models).map(async ([name, url]) => {
@@ -37,8 +35,9 @@ export async function loadAssets() {
       // Cars arrive with extras (wheel pivots); the loader keeps them on nodes.
       assets[name] = scene;
     } catch (err) {
-      // Collisions and the road are independent of the visual models.
-      console.warn(`Couldn't load ${name}; using simplified scenery or vehicles.`, err);
+      // There is no complete visual fallback for these models. Starting with
+      // an empty scene makes the car or scenery appear to have disappeared.
+      throw new Error(`Could not load ${name} model. Check your connection and retry.`, { cause: err });
     }
   });
   const maps = images.map(async name => {
@@ -47,10 +46,7 @@ export async function loadAssets() {
     try {
       map = await loader.loadAsync(url.href);
     } catch (err) {
-      console.warn(`Couldn't load ${name} texture.`, err);
-      const pixel = name === 'aggregate' ? [128, 128, 128, 255] : [35, 45, 80, 255];
-      map = new THREE.DataTexture(new Uint8Array(pixel), 1, 1);
-      map.needsUpdate = true;
+      throw new Error(`Could not load ${name} texture. Check your connection and retry.`, { cause: err });
     }
     if (name !== 'aggregate') map.colorSpace = THREE.SRGBColorSpace;
     if (['aggregate', 'glass', 'barrier'].includes(name)) {
