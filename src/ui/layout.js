@@ -36,7 +36,24 @@ function settings(biomes) {
         <button data-section="drive">Drive</button><button data-section="audio">Audio</button><button data-section="controls">Controls</button>
       </div>
       <div class="panel" id="panel-drive">
-        <div class="vehicle-picker"><span>Vehicle</span><div id="vehicle-options"></div></div>
+        <div class="garage">
+          <canvas id="garage-canvas" aria-label="Selected car, rotating on a turntable"></canvas>
+          <div class="garage-meta">
+            <div class="garage-title"><b id="garage-name">Coupe</b><span id="garage-class">Grand Tourer</span></div>
+            <p id="garage-tagline">The night-drive hero.</p>
+            <div class="garage-stats">
+              <label>Power <i id="stat-power"></i></label>
+              <label>0–100 <i id="stat-accel"></i></label>
+              <label>Top <i id="stat-top"></i></label>
+              <label>Grip <i id="stat-grip"></i></label>
+            </div>
+          </div>
+        </div>
+        <div class="vehicle-picker" role="group" aria-label="Choose vehicle">
+          <button class="picker-arrow" id="vehicle-prev" aria-label="Previous car">‹</button>
+          <div class="vehicle-name"><b id="vehicle-current">Coupe</b><span id="vehicle-count">1 / 12</span></div>
+          <button class="picker-arrow" id="vehicle-next" aria-label="Next car">›</button>
+        </div>
         <label class="setting">Scenery
           <select id="biome">${biomes.map((b, i) => `<option value="${i}" data-biome="${i}">${b.name}</option>`).join('')}</select>
         </label>

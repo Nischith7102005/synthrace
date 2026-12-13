@@ -94,13 +94,15 @@ export function asphaltMaterial(aggregate, lane, edge) {
         surface *= (0.59 + grain * grain * 0.43) * (0.86 + grit.g * 0.38);
         surface *= 0.37 + 0.63 * smoothstep(0.0, 1.22, edge - x);
 
-        // The body occludes the road and the two red clusters light the water behind it.
-        vec2 box = max(abs(local) - vec2(0.87, 1.96), 0.0);
+        // The body occludes the road and the two tail clusters light the water
+        // behind it. Braking arrives as 0..1 from the live car, so the red on
+        // the asphalt pulse with the brake lights.
+        vec2 box = max(abs(local) - vec2(0.88, 2.22), 0.0);
         surface *= mix(0.055, 1.0, smoothstep(0.02, 0.69, length(box)));
-        float aft = local.y - 2.30;
-        float streak = pool(vec2((abs(local.x) - 0.65 + slope.x * .32) / .235, (aft - 0.61) / 1.34));
-        surface += vec3(0.88, 0.005, 0.028) * streak * (0.15 + wet * 0.47 + brake * 0.67)
-          * smoothstep(-0.24, 0.5, aft) * grain * grain * (0.48 + puddles);
+        float aft = local.y - 2.42;
+        float streak = pool(vec2((abs(local.x) - 0.66 + slope.x * .32) / .26, (aft - 0.6) / 1.5));
+        surface += vec3(0.9, 0.006, 0.03) * streak * (0.11 + wet * 0.34 + brake * 0.78)
+          * smoothstep(-0.3, 0.5, aft) * grain * grain * (0.5 + puddles);
         gl_FragColor = vec4(surface, 1.0);
         #include <colorspace_fragment>
         #include <fog_fragment>

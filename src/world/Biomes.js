@@ -67,15 +67,18 @@ export class Biomes {
   }
 
   place(pool, index) {
-    const { z, x, y = 0, yaw = 0, w = 1, h = 1, d = 1, color } = pool.items[index];
+    if (pool.place) return pool.place(index);
+    const item = pool.items[index];
+    const { z, x, y = 0, yaw = 0, w = 1, h = 1, d = 1, color, scale } = item;
     const temp = this.temp;
     this.roadSystem.place(temp, z, x);
     temp.position.y += y;
     temp.rotation.y += yaw;
-    temp.scale.set(w, h, d);
+    if (scale !== undefined) temp.scale.setScalar(scale);
+    else temp.scale.set(w, h, d);
     for (const batch of pool.batches) {
       batch.put(index, temp);
-      if (color && !batch.instanceColor?.needsUpdate) {
+      if (color) {
         batch.setColorAt(index, color);
         batch.instanceColor.needsUpdate = true;
       }
@@ -123,23 +126,68 @@ export class Biomes {
     }
   }
 
-  trees(assets, index, u, width, count, minHeight, ratio, spread) {
-    const leaves = unlit(0xffffff, assets.trees);
-    leaves.alphaTest = 0.29;
-    leaves.side = THREE.DoubleSide;
-    const tree = atlas(plane(1, 1, leaves, 0, 0.5, 0), u, width);
+  // Real 3D scenery instead of camera-facing cutouts. Each item keeps a kind
+  // (which props.glb node it uses), a road-relative position and a scale; each
+  // (kind, material) pair owns one InstancedMesh. Scrolling rewrites an item's
+  // z when it passes the rear cutoff, then rebuilds that kind's matrices — a
+  // handful of buffer uploads per second, not per frame.
+  trees(assets, index, kinds, count, spread) {
+    const layer = this.layers[index];
+    const source = assets.props;
+    if (!source) return;
+
     const items = [];
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const h = minHeight * (1 + Math.random() * 0.8);
-      const brightness = 0.4 + Math.random() * 0.4;
       items.push({
-        x: side * (13 + Math.random() * spread), z: 126 - span * i / count,
-        y: -2, yaw: -side * (0.15 + Math.random() * 0.61), h, w: h * ratio * (i % 3 ? 1 : -1),
-        color: new THREE.Color().setScalar(brightness)
+        kind: kinds[i % kinds.length],
+        x: side * (13.5 + Math.random() * spread),
+        z: 126 - span * i / count + (Math.random() - 0.5) * (span / count) * 0.7,
+        y: -2.1 - Math.random() * 0.5,
+        yaw: Math.random() * Math.PI * 2,
+        scale: 0.85 + Math.random() * 0.55,
+        tint: 0.62 + Math.random() * 0.55
       });
     }
-    this.pool(index, [tree], items);
+    const kindsUsed = [...new Set(items.map(item => item.kind))];
+    const groups = [];
+    for (const kind of kindsUsed) {
+      const node = source.getObjectByName(kind);
+      if (!node) continue;
+      const entries = items.filter(item => item.kind === kind);
+      const meshes = [];
+      node.traverse(mesh => {
+        if (!mesh.isMesh) return;
+        mesh.updateWorldMatrix(true, false);
+        const template = new THREE.Mesh(mesh.geometry, mesh.material.clone());
+        template.matrixAutoUpdate = false;
+        template.matrix.copy(mesh.matrixWorld);
+        template.matrix.decompose(template.position, template.quaternion, template.scale);
+        const batch = new Instances(layer.group, template, entries.length);
+        meshes.push(batch);
+      });
+      const group = { entries, meshes };
+      const place = () => {
+        const temp = this.temp;
+        for (let i = 0; i < entries.length; i++) {
+          const item = entries[i];
+          this.roadSystem.place(temp, item.z, item.x);
+          temp.position.y += item.y;
+          temp.rotation.y += item.yaw;
+          temp.scale.multiplyScalar(item.scale);
+          for (const mesh of meshes) {
+            mesh.put(i, temp);
+            mesh.setColorAt(i, this.tint.setScalar(item.tint));
+          }
+        }
+        for (const mesh of meshes) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+      };
+      group.place = place;
+      place();
+      groups.push(group);
+    }
+    layer.propGroups = layer.propGroups ?? [];
+    layer.propGroups.push({ items, groups });
   }
 
   fixture(assets, name) {
@@ -151,7 +199,7 @@ export class Biomes {
   }
 
   addSakura(assets) {
-    this.trees(assets, 1, 0, 0.5, 126, 10, 1.04, 10);
+    this.trees(assets, 1, ['TreeSakura', 'TreeSakuraWide', 'TreeRoundTall'], 44, 13);
     const gates = Array.from({ length: 4 }, (_, i) => ({ x: 0, z: -48 - i * span / 4 }));
     this.pool(1, [this.fixture(assets, 'Torii')], gates);
     const points = new Float32Array(220 * 3);
@@ -169,7 +217,7 @@ export class Biomes {
   }
 
   addCoast(assets) {
-    this.trees(assets, 2, 0.75, 0.25, 45, 11, 0.54, 6);
+    this.trees(assets, 2, ['Palm', 'PalmTall'], 40, 7);
     const group = this.layers[2].group;
     const ocean = new THREE.PlaneGeometry(1150, 1250);
     ocean.rotateX(-Math.PI / 2);
@@ -191,12 +239,14 @@ export class Biomes {
     const flare = halo(0xffcc78, 32);
     flare.position.y = 33.56;
     // Keep palms clear of the lighthouse terrace.
-    const palms = this.layers[2].pools[0];
-    for (const item of palms.items) {
-      const d = Math.hypot(item.x - 73, item.z + 202);
-      if (d < 34) item.w = item.h = item.d = 0.001;
+    for (const pool of this.layers[2].pools) {
+      for (const item of pool.items) {
+        const d = Math.hypot(item.x - 73, item.z + 202);
+        if (d >= 34) continue;
+        item.scale = 0.001;
+        if (pool.place) for (let i = 0; i < pool.items.length; i++) pool.place(i);
+      }
     }
-    for (let i = 0; i < palms.items.length; i++) this.place(palms, i);
     // A rock shelf under the lighthouse so it doesn't float on the water plane.
     const rock = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 7.2, 5.2, 9), unlit(0x1b2438));
     rock.geometry.rotateY(0.4);
@@ -211,7 +261,7 @@ export class Biomes {
   }
 
   addForest(assets) {
-    this.trees(assets, 3, 0.5, 0.25, 440, 10, 0.54, 28);
+    this.trees(assets, 3, ['TreePine', 'TreePineTall', 'TreeRound', 'TreeRoundTall', 'Rock', 'RockBig'], 210, 30);
     // Reuse the imported lamp model, but with a soft aurora-green cone.
     const group = this.layers[3].group;
     const cone = new THREE.Mesh(new THREE.ConeGeometry(2.35, 7.4, 16, 1, true), unlit(0x93ffe2));
@@ -303,6 +353,22 @@ export class Biomes {
           if (passed <= 0) continue;
           item.z -= Math.ceil(passed / span) * span;
           this.place(pool, i);
+        }
+      }
+      // 3D props: move passed items once per frame, then rebuild only the
+      // affected kinds' matrices.
+      for (const { items, groups: propGroups } of layer.propGroups ?? []) {
+        const dirty = new Set();
+        for (const item of items) {
+          const passed = item.z - playerZ - 150;
+          if (passed <= 0) continue;
+          item.z -= Math.ceil(passed / span) * span;
+          dirty.add(item);
+        }
+        if (!dirty.size) continue;
+        for (const group of propGroups) {
+          if (!group.entries.some(item => dirty.has(item))) continue;
+          group.place();
         }
       }
     }

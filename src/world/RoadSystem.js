@@ -106,13 +106,26 @@ export class RoadSystem {
     return -Math.atan(slope * Math.cos(yaw));
   }
 
+  // Sideways tilt of the deck through a bend, in radians. Real expressways are
+  // superelevated slightly; the body then needs far less roll to look planted.
+  getRoadBank(z) {
+    const curvature = -0.000496 * Math.sin(z * 0.004 + 1.1) - 0.0009 * Math.sin(z * 0.01 - 1);
+    return Math.atan(curvature * 210);
+  }
+
   // A single road-space transform for the player, traffic and all the scenery.
   place(object, z, offset = 0, followGrade = false) {
     const a = this.getRoadAngle(z);
     object.position.set(
       this.getRoadCenterX(z) + offset * Math.cos(a), this.getRoadCenterY(z), z - offset * Math.sin(a)
     );
-    object.rotation.set(followGrade ? this.getRoadPitch(z, a) : 0, a, 0, 'YXZ');
+    if (followGrade) {
+      // Pitch with the grade and bank with the bend, before heading.
+      object.rotation.set(this.getRoadPitch(z, a), a, 0, 'YXZ');
+      object.rotateZ(this.getRoadBank(z) * 0.6);
+    } else {
+      object.rotation.set(0, a, 0, 'YXZ');
+    }
   }
 
   initStreetlights(fixtures) {
