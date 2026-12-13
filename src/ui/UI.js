@@ -1,7 +1,8 @@
 import { icon } from './icons.js';
-import { vehicleNames } from '../entities/Car.js';
+import { VEHICLES, VEHICLE_COUNT, vehicleNames } from '../driving/vehicles.js';
 import { layout, weatherNames } from './layout.js';
 import { RaceController } from './RaceController.js';
+import { Garage } from './Garage.js';
 import cover from '../assets/coastal-road.webp';
 import city from '../assets/city.webp';
 import fuji from '../assets/fuji.webp';
@@ -35,9 +36,10 @@ export class UI {
     this.toast = this.root.querySelector('.toast-container');
     this.revs = this.root.querySelector('.revs i');
     this.bars = [...byId('tape-viz').children];
+    this.garage = new Garage(game.car.assets);
     this.buildVehicles();
     const stored = Number(localStorage.getItem('synthrace.vehicle'));
-    if (stored > 0 && stored < vehicleNames.length) this.car.setVehicle(stored);
+    if (Number.isInteger(stored) && stored > 0 && stored < VEHICLE_COUNT) this.car.setVehicle(stored);
     this.syncVehicle();
     this.bindControls();
     this.bindSettings();
@@ -143,29 +145,42 @@ export class UI {
   }
 
   buildVehicles() {
-    const list = byId('vehicle-options');
-    this.vehicleButtons = vehicleNames.map((name, index) => {
-      const button = document.createElement('button');
-      button.textContent = name;
-      button.onclick = () => this.chooseVehicle(index);
-      list.appendChild(button);
-      return button;
+    byId('vehicle-prev').onclick = () => this.chooseVehicle(this.car.vehicleIndex - 1);
+    byId('vehicle-next').onclick = () => this.chooseVehicle(this.car.vehicleIndex + 1);
+    byId('garage-canvas').addEventListener('pointerdown', event => {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      this.chooseVehicle(this.car.vehicleIndex + (event.clientX > bounds.left + bounds.width / 2 ? 1 : -1));
     });
-    this.syncVehicle();
   }
 
+  // Keep the garage, the picker label and the live car in step.
   syncVehicle() {
-    if (!this.vehicleButtons) return;
-    const current = this.car.vehicleIndex;
-    this.vehicleButtons.forEach((button, index) => button.setAttribute('aria-pressed', String(index === current)));
+    const index = this.car.vehicleIndex;
+    const spec = VEHICLES[index];
+    byId('vehicle-current').textContent = spec.name;
+    byId('vehicle-count').textContent = `${index + 1} / ${VEHICLES.length}`;
+    byId('garage-name').textContent = spec.name;
+    byId('garage-class').textContent = spec.class ?? spec.tag;
+    byId('garage-tagline').textContent = spec.tagline ?? '';
+    byId('stat-power').textContent = `${Math.round(spec.power)} kW`;
+    byId('stat-accel').textContent = `${estimateAccel(spec).toFixed(1)} s`;
+    byId('stat-top').textContent = `${Math.round(spec.topSpeed * 3.6)} km/h`;
+    byId('stat-grip').textContent = `${spec.gripFront.toFixed(1)} m/s²`;
+    if (this.dialog?.open) this.updateGarage();
+  }
+
+  updateGarage() {
+    if (!this.garage || this.garage.index === this.car.vehicleIndex) return;
+    this.garage.show(this.car.vehicleIndex);
   }
 
   chooseVehicle(index) {
+    index = ((index % VEHICLES.length) + VEHICLES.length) % VEHICLES.length;
     if (index === this.car.vehicleIndex) return;
     this.car.setVehicle(index);
     try { localStorage.setItem('synthrace.vehicle', String(index)); } catch { /* private mode */ }
     this.syncVehicle();
-    this.showToast(vehicleNames[index]);
+    this.showToast(`${VEHICLES[index].name} · ${VEHICLES[index].class ?? ''}`);
   }
 
   toggleAutoCruise() {
@@ -188,6 +203,15 @@ export class UI {
       button.setAttribute('aria-pressed', String(active));
       byId('panel-' + button.dataset.section).hidden = !active;
     }
+    if (name === 'drive' && this.garage) {
+      this.garage.visible = true;
+      requestAnimationFrame(() => {
+        this.garage.resize();
+        this.garage.show(this.car.vehicleIndex);
+      });
+    } else {
+      this.garage?.hide();
+    }
     byId('pause-heading').textContent = this.hasStarted ? 'Drive paused' : name === 'controls' ? 'Controls' : 'Settings';
   }
 
@@ -201,7 +225,12 @@ export class UI {
       byId('biome').value = String(this.biomes.targetBiomeIndex);
       this.dialog.showModal();
       byId('btn-resume').focus({ preventScroll: true });
+      this.garage.mount(byId('garage-canvas'));
+      this.garage.index = -1;
+      this.updateGarage();
+      this.garage.show(this.car.vehicleIndex);
     } else {
+      this.garage.hide();
       this.dialog.close();
     }
   }
@@ -336,4 +365,19 @@ export class UI {
       }
     }
   }
+}
+
+
+// Mirrors the physics: power-limited launch with aero drag and grip-limited
+// traction, so the quoted 0–100 is honest for the car's actual numbers.
+function estimateAccel(spec) {
+  let v = 0;
+  let t = 0;
+  while (v < 27.78 && t < 30) {
+    const engine = Math.min((spec.power * 1000) / Math.max(6, v), spec.mass * 9.2);
+    const force = engine - spec.drag * v * v - spec.roll * spec.mass * 0.11;
+    v += (force / spec.mass) * 0.01;
+    t += 0.01;
+  }
+  return t;
 }

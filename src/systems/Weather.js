@@ -77,14 +77,14 @@ export class Weather {
       const uniforms = this.rainMat.uniforms;
       uniforms.time.value = this.time;
       uniforms.offset.value.copy(this.group.position);
-      uniforms.speed.value = car.speed;
+      uniforms.speed.value = Math.abs(car.speed);
     }
     if (this.fireflyPoints.visible) {
       const pos = this.fireflyPoints.geometry.attributes.position;
       for (let i = 0; i < pos.count; i++) {
         const t = this.time + i * 1.42;
         pos.setXYZ(i, this.homes[i * 3] + Math.sin(t * 0.7), this.homes[i * 3 + 1] + Math.cos(t * 0.81) * 0.65,
-          (this.homes[i * 3 + 2] + 94 + car.distanceTraveled) % 110 - 94);
+          (this.homes[i * 3 + 2] + 94 + (car.distanceTraveled ?? 0)) % 110 - 94);
       }
       pos.needsUpdate = true;
     }

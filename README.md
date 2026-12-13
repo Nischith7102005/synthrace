@@ -54,49 +54,78 @@ For a deployed build, point the client at your room server with
 `VITE_ROOM_URL=wss://your-rooms-host/rooms`. The relay only carries position,
 speed and steering telemetry; race standings are validated server-side.
 
-## 🏎️ Vehicle Dynamics
+## 🏎️ The Garage & Vehicle Dynamics
 
-Racing uses a proper bicycle model rather than a lateral lerp: power-limited
-engine force with a drag curve, tyre grip budgets that fall with speed, load
-transfer, understeer when the nose runs out of grip, and a handbrake that collapses
-rear grip so the tail steps out. Steering is speed-sensitive, so the same input
-turns tightly at 50 km/h and only nudges the nose at 220 km/h.
+Twelve cars, one shared physics model. The cruise autopilot, the online race and
+the traffic pool all run on `src/driving/RoadVehicle.js`, a road-aware bicycle
+model rather than a lateral lerp:
 
-| Car | Layout | 0–100 | Top speed |
-| :--- | :--- | :--- | :--- |
-| Coupe | RWD · grippy | ≈3.5 s | 245 km/h |
-| Saloon | RWD · balanced | ≈4.2 s | 227 km/h |
-| Tourer | AWD · drift | ≈4.2 s | 220 km/h |
-| Van | AWD · heavy | ≈6.3 s | 194 km/h |
+- **Traction-limited launch** — engine power rises with speed but the driven
+  tyres cap it (≈0.55 g RWD, ≈0.75 g AWD), so a 300 hp coupe is a ~5 s car, not
+  a 2-second one.
+- **Brake, drag and rolling resistance** act along travel; the hydraulic brakes
+  are sized at a believable 1.1–1.5 g.
+- **Steering is speed-sensitive and rate-limited** — full lock in town, a nudge
+  at 300 km/h — and the grip budget trims the achieved yaw rate, so the car
+  understeers when the nose runs out of grip.
+- **Handbrake collapses rear grip**: the tail steps out, slip angle grows, the
+  car rotates past its travel direction and lays tyre smoke.
+- **Weight transfer is real**: roll comes from lateral acceleration, pitch from
+  longitudinal acceleration, so the body leans into bends and squats on launch.
+- **The road banks and grades**: the deck's curvature springs the body into each
+  bend and the slope pre-loads the chassis.
+
+| Car | Class | Layout | 0–100 | Top speed |
+| :--- | :--- | :--- | :--- | :--- |
+| Coupe | Grand Tourer | RWD · grippy | ≈5.1 s | 246 km/h |
+| Saloon | Sports Sedan | RWD · balanced | ≈5.6 s | 227 km/h |
+| Tourer | Shooting Brake | AWD · drift | ≈4.9 s | 220 km/h |
+| Van | Cargo Van | AWD · heavy | ≈7.1 s | 195 km/h |
+| Hatch | Hot Hatch | FWD · nimble | ≈6.2 s | 210 km/h |
+| Muscle | American Muscle | RWD · lairy | ≈5.0 s | 239 km/h |
+| Vanta | Supercar | AWD · precise | ≈3.9 s | 282 km/h |
+| Apex | Hypercar | AWD · 1100 hp | ≈3.9 s | 311 km/h |
+| Roadster | Open Roadster | RWD · slidey | ≈5.0 s | 224 km/h |
+| Baja | Rally Raider | AWD · surefooted | ≈4.8 s | 210 km/h |
+| Leviathan | 6×6 Expedition | 6×6 · immovable | ≈6.0 s | 174 km/h |
+| Interceptor | Pursuit Unit | RWD · tuned | ≈5.0 s | 260 km/h |
+
+### 3D asset pipeline
+
+No image billboards: the trees, palms, pines, sakura trees and rocks are real
+modelled props (`src/assets/props.glb`) drawn with instancing. Every car is a
+lofted, clearcoated 3D body with wheel arches, lights, exhausts, spoilers and
+per-model signatures, authored procedurally and exported to `cars.glb`:
+
+```bash
+npm run assets                # regenerate src/assets/{cars,props}.glb
+node tools/preview.mjs cars   # render a headless contact sheet
+npm run check                 # headless suite: boot, garage, race, traffic, props
+```
+
+`npm run check` boots the whole game graph in Node with a stub renderer and
+drives every car, so physics, assembly and UI wiring regressions show up
+without opening a browser.
+
+The car designer lives in `tools/cars/designs.mjs`; change a number and the car
+changes in the game, the garage turntable and on the multiplayer grid.
 
 ## ✨ Features
 
-- **Endless Lo-Fi Night Highway**: An infinite, gently curving 4-lane expressway with reflective wet asphalt, streetlights, Tokyo expressway highway gantries, and cat-eye reflectors.
-- **Majestic Celestial Flying Animals**:
-  - **Celestial Sky Whales**: Articulated swimming spine, bioluminescent glowing belly, fin ripples, and trailing stardust particles.
-  - **Spirit Manta Rays**: Translucent glowing wings undulating across the starry sky.
-  - **Luminous Spirit Birds**: Flying in formation toward the giant moon.
-  - **Floating Starlit Jellyfish**: Pulsating domes and trailing tentacles.
-- **Dynamic Changing Sceneries (Biomes)**:
-  - 🏙️ **Neo-Tokyo Midnight**: Towering skyscrapers, glowing windows, and animated neon signs.
-  - 🌸 **Sakura Night**: Giant Torii gates, glowing cherry blossom trees, drifting petals, and Mount Fuji silhouette.
-  - 🌊 **Coastal Breeze**: Endless moonlit ocean, swaying palm trees, and rotating lighthouse beam.
-  - 🌲 **Misty Pine Aurora**: Alpine fir forests, cozy roadside cabins, and dancing Aurora Borealis ribbons.
-  - 💎 **Celestial Dreamscape**: Amethyst crystals and Saturn-like cosmic planetary rings.
 - **Vintage Lo-Fi Cassette Tape Player & Endless Radio**:
   - 7 curated royalty-free studio lo-fi tracks from artists like Mellow Fox, Red Tractor, Sellar, Robot Age, and Yellofish.
   - **Seamless 3.5s Equal-Power Crossfading** between songs (no pops, silence, or abrupt cuts).
   - **Endless Generative Lo-Fi FM Radio**: In-engine Web Audio jazz Rhodes electric piano chords (Maj7, Min9), warm basslines, and lo-fi drums.
   - Spinning cassette tape reels with real-time 16-band audio spectrum visualizer.
   - Ambient procedural sound generators: vinyl crackle & tape flutter, soothing rain on windshield, cozy inline-6 engine purr.
-- **Hand-Built Low-Poly Vehicles**: A hero coupe plus saloon, tourer and van traffic/player bodies, all modelled in-repo (`src/assets/*.glb`) with separate wheel meshes, brake lights, halo tail lamps and license plates.
+- **A twelve-car garage of procedural 3D vehicles**: Lofted clearcoat bodies with separate steerable wheels, brake lights, exhausts and spoilers, generated in-repo (`tools/build-cars.mjs` → `src/assets/cars.glb`). The garage in the pause menu is a live reflective turntable with real specs.
 - **Cinematic Night Rendering**: Instanced city/sakura/torii/palm/aurora props, a wet single-pass asphalt shader with a low-resolution reflection pass, volumetric-style sky with moon, stars, aurora and cosmic rings, adaptive resolution and an on-screen quality switch.
 - **Chill, Frustration-Free Cruising**:
   - **No Scoreboard, No Retries, No Game Over**: Built strictly for chilling when you are bored.
   - **Soft Bump & Respawn**: Collisions with guardrails or traffic trigger an ethereal holographic float mode, decelerating gently to 45 km/h before smoothly cruising forward without interrupting the road, scenery, or music!
   - **Autonomous Auto-Cruise Mode** (`Tab` / On-screen toggle): Sit back and let the AI steer and weave gently through traffic.
   - **Multiple Camera Views** (`C`): Third-Person Chase, Cockpit/Hood View, and Slow Cinematic Drone Orbit.
-  - **Pause & Settings Modal** (`Esc` / `P`): Volume sliders for Master, Music, Ambience/Rain, and Engine sound, plus weather, scenery and vehicle selectors.
+  - **Pause & Settings Modal** (`Esc` / `P`): Volume sliders for Master, Music, Ambience/Rain, and Engine sound, plus weather, scenery and a live 3D car garage.
 
 ---
 

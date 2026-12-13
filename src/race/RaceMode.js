@@ -3,7 +3,7 @@
 // HUD/standing data the lobby UI renders.
 import * as THREE from 'three';
 import { VehicleDynamics, VEHICLES } from '../driving/VehicleDynamics.js';
-import { buildVehicleModel } from '../entities/Car.js';
+import { createVehicle } from '../entities/vehicle-assembly.js';
 import { halo } from '../render/assets.js';
 
 const { clamp, damp } = THREE.MathUtils;
@@ -85,27 +85,18 @@ export class RaceMode {
   buildPlayerCar() {
     const spec = VEHICLES[this.vehicleIndex];
     if (this.carMesh) this.group.remove(this.carMesh);
-    const body = buildVehicleModel(this.game.car.assets, spec.model);
-    body.traverse(node => {
-      if (!node.isMesh || !node.material) return;
-      if (node.material.name === 'paint') {
-        node.material = node.material.clone();
-        node.material.color.set(spec.color);
-        this.paint = node.material;
-      }
-      if (node.material.name === 'brake') { node.material = node.material.clone(); this.tailMat = node.material; }
-    });
+    const built = createVehicle(this.game.car.assets, spec.model, { paint: spec.color, accent: spec.accent });
+    this.paint = built.body.paintMaterial;
+    this.tailMat = built.body.tailMaterial;
     const tail = halo(0xff1230, 1.7);
-    tail.position.set(0, 0.78, 2.4);
-    body.add(tail);
+    tail.position.set(0, spec.tailY ?? 0.82, spec.length / 2 - 0.05);
+    built.chassis.add(tail);
     this.tailHalo = tail;
-    this.group.add(body);
-    this.carMesh = body;
-    this.wheels = [];
-    for (const name of ['FrontLeft', 'FrontRight', 'RearLeft', 'RearRight']) {
-      const wheel = body.getObjectByName(name);
-      if (wheel) this.wheels.push(wheel);
-    }
+    this.group.add(built.root);
+    // The race camera owns `carMesh`; it is the whole instance (body+wheels).
+    this.carMesh = built.root;
+    this.carChassis = built.chassis;
+    this.wheels = built.wheels;
     this.placeCar();
   }
 
@@ -266,20 +257,25 @@ export class RaceMode {
     const dyn = this.dynamics;
     if (!this.carMesh) return;
     this.carMesh.position.set(dyn.x, 0, dyn.z);
-    this.carMesh.rotation.set(0, dyn.yaw + (this.phase === 'racing' ? dyn.slipAngle * 0.5 : 0), 0, 'YXZ');
-    const tilt = clamp(-dyn.accelForward * 0.0022, -0.03, 0.03);
-    this.carMesh.children.forEach(node => { if (node.name) node.rotation.x = tilt; });
+    // The nose follows the heading; the body then adds its slip angle so a
+    // drift reads as the car rotating past its travel direction.
+    this.carMesh.rotation.set(0, dyn.yaw + (this.phase === 'racing' ? dyn.slipAngle * 0.35 : 0), 0, 'YXZ');
+    if (this.carChassis) {
+      this.carChassis.rotation.z = dyn.roll * 0.9;
+      this.carChassis.rotation.x = dyn.pitch;
+    }
     if (this.tailHalo) {
       this.tailHalo.material.opacity = 0.5 + dyn.braking * 0.5;
       this.tailHalo.scale.setScalar(1.4 + dyn.braking * 0.7);
     }
     if (this.tailMat) this.tailMat.color.setScalar(1 + dyn.braking * 2.4);
     for (const wheel of this.wheels) {
-      const spin = (this.progress / 0.34) % (Math.PI * 2);
-      wheel.rotation.z = wheel.position.x < 0 ? spin : -spin;
+      const inner = wheel.userData.inner;
+      if (!inner) continue;
+      inner.rotation.x = dyn.wheelSpin * (wheel.userData.spin ?? 1);
       // Front wheels turn with the steering lock — the clearest visual cue of
       // steering response from the chase camera.
-      if (wheel.name.startsWith('Front')) wheel.rotation.y = dyn.steer * 0.52;
+      if (wheel.userData.steer) wheel.rotation.y = dyn.steerAngle;
     }
     this.game.cameraTarget = this.carMesh;
   }
@@ -291,6 +287,17 @@ export class RaceMode {
       const mesh = this.rivalMeshes.get(id) ?? this.spawnRivalMesh(rival);
       mesh.position.set(rival.render.x, 0, rival.render.z);
       mesh.rotation.set(0, rival.render.yaw + (rival.render.drift ?? 0) * 0.6, 0, 'YXZ');
+      const chassis = mesh.userData.chassis;
+      if (chassis) {
+        chassis.rotation.z = (rival.render.drift ?? 0) * -0.12;
+        chassis.rotation.x = Math.max(-0.03, Math.min(0.03, -(rival.render.accel ?? 0) * 0.002));
+      }
+      for (const wheel of mesh.userData.wheels ?? []) {
+        const inner = wheel.userData.inner;
+        if (!inner) continue;
+        inner.rotation.x = (rival.render.spin ?? 0) * (wheel.userData.spin ?? 1);
+        if (wheel.userData.steer) wheel.rotation.y = (rival.render.steer ?? 0) * 0.5;
+      }
     }
     // Remove meshes for racers who left.
     for (const [id, mesh] of this.rivalMeshes) {
@@ -302,23 +309,19 @@ export class RaceMode {
 
   spawnRivalMesh(rival) {
     const spec = VEHICLES[rival.car] ?? VEHICLES[0];
-    const wrapper = new THREE.Group();
-    const body = buildVehicleModel(this.game.car.assets, spec.model);
-    body.traverse(node => {
-      if (!node.isMesh || !node.material) return;
-      if (['paint', 'metal'].includes(node.material.name)) {
-        node.material = node.material.clone();
-        node.material.color.set(rival.color || spec.color);
-      }
+    const built = createVehicle(this.game.car.assets, spec.model, {
+      paint: rival.color || spec.color, accent: spec.accent
     });
     const tail = halo(0xff1230, 1.4);
-    tail.position.set(0, 0.76, 2.35);
+    tail.position.set(0, spec.tailY ?? 0.78, spec.length / 2 - 0.05);
     const tag = tagFor(rival.name, rival.color || spec.color);
-    wrapper.add(body, tail, tag);
-    wrapper.userData.rival = rival;
-    this.rivalGroup.add(wrapper);
-    this.rivalMeshes.set(rival.id, wrapper);
-    return wrapper;
+    built.root.add(built.chassis, tail, tag);
+    built.root.userData.rival = rival;
+    built.root.userData.wheels = built.wheels;
+    built.root.userData.chassis = built.chassis;
+    this.rivalGroup.add(built.root);
+    this.rivalMeshes.set(rival.id, built.root);
+    return built.root;
   }
 
   clearRivals() {

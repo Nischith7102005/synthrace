@@ -3,7 +3,7 @@
 // Owns the connect → garage → lobby → race → results flow, the roster (with
 // host-only kick/transfer), car selection and the live standings board.
 import { RoomClient } from '../net/RoomClient.js';
-import { VEHICLES } from '../driving/VehicleDynamics.js';
+import { VEHICLES } from '../driving/vehicles.js';
 import { icon } from './icons.js';
 
 const byId = id => document.getElementById(id);
@@ -17,7 +17,8 @@ export class RaceController {
     this.room = null;
     this.selfId = null;
     this.hostId = null;
-    this.selectedCar = Number(localStorage.getItem('synthrace.raceCar')) || 0;
+    const storedCar = Number(localStorage.getItem('synthrace.raceCar'));
+    this.selectedCar = Number.isInteger(storedCar) && storedCar >= 0 && storedCar < VEHICLES.length ? storedCar : 0;
     this.name = localStorage.getItem(NAME_KEY) || '';
     this.toastTimer = null;
     this.hudTick = 0;
@@ -304,7 +305,7 @@ export class RaceController {
       <button class="race-car${spec.id === this.selectedCar ? ' selected' : ''}" data-car="${spec.id}">
         <span class="swatch" style="--c:${spec.color}"></span>
         <b>${spec.name}</b>
-        <span>${spec.tag}</span>
+        <span>${spec.class ?? spec.tag}</span>
         <em>${Math.round(spec.topSpeed * 3.6)} km/h</em>
       </button>`).join('');
     for (const button of container.querySelectorAll('[data-car]')) {

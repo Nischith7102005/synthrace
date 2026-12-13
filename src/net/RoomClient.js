@@ -3,7 +3,7 @@
 // The server relays poses at 20 Hz; renderers interpolate between the last two
 // samples so 20 Hz network updates still look like continuous 60–144 fps motion.
 import * as THREE from 'three';
-import { VehicleDynamics, VEHICLES } from '../driving/VehicleDynamics.js';
+import { VEHICLES } from '../driving/vehicles.js';
 
 const { damp } = THREE.MathUtils;
 
@@ -189,7 +189,7 @@ export class RemoteCar {
     this.car = player.car;
     this.color = player.color;
     this.samples = [];
-    this.render = { x: 0, z: 0, speed: 0, yaw: 0, drift: 0, brake: 0, t: 0 };
+    this.render = { x: 0, z: 0, speed: 0, yaw: 0, drift: 0, brake: 0, t: 0, spin: 0, steer: 0 };
     this.hasSample = false;
     this.mesh = null;
     this.wheels = [];
@@ -233,6 +233,11 @@ export class RemoteCar {
     // Shortest-arc yaw smoothing, so a rival never spins through 350°.
     const target = this.latest.yaw ?? 0;
     this.render.yaw += Math.atan2(Math.sin(target - this.render.yaw), Math.cos(target - this.render.yaw)) * k;
+    // Wheel spin follows the interpolated speed, so rivals visibly roll.
+    this.render.spin = (this.render.spin + (this.render.speed / 0.34) * dt) % (Math.PI * 2);
+    // Steering is inferred from the yaw rate: race telemetry has no wheel angle.
+    const yawRate = Math.atan2(Math.sin(target - this.render.yaw), Math.cos(target - this.render.yaw)) / Math.max(dt, 1e-3);
+    this.render.steer = damp(this.render.steer ?? 0, Math.max(-1, Math.min(1, yawRate * 0.55)), 8, dt);
     this.render.t += dt;
   }
 

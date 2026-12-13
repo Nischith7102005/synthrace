@@ -11,6 +11,7 @@ import { UI } from './ui/UI.js';
 import { Resolution } from './render/Resolution.js';
 import { RoadMirror } from './render/RoadMirror.js';
 import { RaceMode } from './race/RaceMode.js';
+import { SkidFX } from './entities/SkidFX.js';
 
 const drivingKeys = {
   KeyW: 'forward', ArrowUp: 'forward', KeyS: 'backward', ArrowDown: 'backward',
@@ -18,8 +19,8 @@ const drivingKeys = {
 };
 
 export class Game {
-  constructor(assets) {
-    this.renderer = new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
+  constructor(assets, { renderer } = {}) {
+    this.renderer = renderer ?? new THREE.WebGLRenderer({ powerPreference: 'high-performance', antialias: true });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.1;
     this.renderer.info.autoReset = false;
@@ -39,6 +40,7 @@ export class Game {
     this.flyingCreatures.group.visible = false;
     this.car = new Car(this.scene, this.roadSystem, this.soundManager, assets);
     this.traffic = new Traffic(this.scene, this.roadSystem, assets);
+    this.skidFX = new SkidFX(this.scene);
     this.weather = new Weather(this.scene);
     this.cameraController = new CameraController(this.camera);
     this.race = new RaceMode(this);
@@ -121,6 +123,7 @@ export class Game {
       this.traffic.advance(dt / steps, car);
     }
     car.syncPose();
+    this.skidFX.update(dt, car);
     this.traffic.syncPose(car.z);
     this.roadSystem.update(car.z, car);
     this.biomes.update(dt, car.z);

@@ -8,6 +8,12 @@ const CODE_LENGTH = 6;
 export const TRACK_LENGTH = 3200;
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, Number.isFinite(v) ? v : lo));
+// Keep in step with src/driving/vehicles.js. The server only needs the count.
+export const CAR_COUNT = 12;
+const sanitizeCar = raw => {
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 && value < CAR_COUNT ? value : 0;
+};
 
 export function randomCode() {
   let code = '';
