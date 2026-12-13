@@ -35,9 +35,9 @@ button:active { filter: brightness(.84); }
     linear-gradient(#00062326, transparent 17%, transparent 74%, #02040f3d);
 }
 
-/* Key art stays sharp while the 3D world is stationary behind the menu. */
+/* Show the actual rendered world behind the menu, not a misleading still image. */
 .start-screen {
-  background: #040918;
+  background: transparent;
   transition: opacity .52s, visibility .52s;
   overflow: hidden;
 }
@@ -45,8 +45,7 @@ button:active { filter: brightness(.84); }
 .key-art {
   background:
     linear-gradient(90deg, rgba(3, 7, 20, .54), rgba(3, 7, 20, .29) 28%, transparent 53%),
-    linear-gradient(0deg, rgba(2, 4, 15, .82), transparent 25%),
-    url('../assets/midnight.webp') center 50% / cover;
+    linear-gradient(0deg, rgba(2, 4, 15, .82), transparent 25%);
 }
 .brand {
   position: absolute;
@@ -430,7 +429,7 @@ kbd { display: inline-block; min-width: 30px; text-align: center; padding: 4px 8
   .key-art {
     top: 22%;
     bottom: 15%;
-    background: url('../assets/midnight.webp') 78% 47% / max(145%, 96dvh) auto no-repeat;
+    background: linear-gradient(0deg, rgba(2, 4, 15, .8), transparent 40%);
     mask-image: linear-gradient(transparent, #000 34%, #000 73%, transparent);
   }
   .start-actions { top: 70%; gap: 1em; font-size: min(3.2vw, 1.76dvh); }
